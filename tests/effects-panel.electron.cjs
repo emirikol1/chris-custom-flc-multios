@@ -34,10 +34,22 @@ async function checkPanel() {
       return [innerWidth - r.right, r.top, r.width];
     }; void 0;`);
   assert.deepEqual(await run('measure()'), [366, 16, 50]);
-  // Simulate conflicting window bounds, including an inline width and centering.
-  await run("panel.style.cssText = 'left:50%;top:50%;transform:translate(-50%,-50%);width:880px!important'");
-  assert.equal(await run('measure()[2]'), 880);
+  // PopOut! can insert the panel beside the actor sheet before the sheet has
+  // moved to its new document. With both left and right set it stretches.
+  await run(`const sheet = document.body.appendChild(document.createElement('article'));
+    const child = document.implementation.createHTMLDocument();
+    child.adoptNode(panel);
+    panel.style.cssText = 'left:50%;top:50%;transform:translate(-50%,-50%)';
+    sheet.after(panel);
+    child.body.append(sheet);
+    window.ui = { visualActiveEffects: { options: {} }, other: { options: {} } };`);
+  assert.equal(await run('measure()[2]'), 1884 / 2 - 66);
   await applyEffectsPanelStyles(page);
+  assert.deepEqual(await run('measure()'), [366, 16, 50]);
+  assert.equal(await run('ui.visualActiveEffects._disable_popout_module'), true);
+  assert.equal(await run('ui.visualActiveEffects.options.popOutModuleDisable'), true);
+  assert.deepEqual(await run('ui.other'), { options: {} });
+  await run("panel.style.setProperty('width', '880px', 'important')");
   assert.deepEqual(await run('measure()'), [366, 16, 50]);
   assert.equal(await run("document.querySelector('div.panel').offsetWidth"), 880);
   await run(`document.getElementById('sidebar-content').classList.remove('expanded');
@@ -49,6 +61,21 @@ async function checkPanel() {
   await run('panel.append(...Array.from({length:20}, () => panel.firstElementChild.cloneNode(true)))');
   assert.deepEqual(await run('measure()'), [99, 32, 42]);
   assert.ok(await run('panel.lastElementChild.getBoundingClientRect().right < panel.firstElementChild.getBoundingClientRect().left'));
+  // On a normal join dom-ready precedes Foundry's ready hook. A new HUD
+  // instance must also be protected when the module renders it later.
+  await win.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));
+  await run(`window.handlers = {};
+    window.foundry = { helpers: { Hooks: {
+      once(name, fn) { handlers[name] = fn; },
+      on(name, fn) { handlers[name] = fn; }
+    } } }; void 0;`);
+  await applyEffectsPanelStyles(page);
+  assert.equal(await run(`window.ui = { visualActiveEffects: { options: {} } };
+    handlers.ready();
+    ui.visualActiveEffects._disable_popout_module`), true);
+  assert.equal(await run(`ui.visualActiveEffects = { options: {} };
+    handlers.renderVisualActiveEffects(ui.visualActiveEffects);
+    ui.visualActiveEffects.options.popOutModuleDisable`), true);
   console.log('Effects panel geometry passed');
 }
 

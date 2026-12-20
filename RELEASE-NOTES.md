@@ -4,7 +4,7 @@ Chris's Custom FLC MultiOS — Foundry VTT join client for Windows, macOS, and L
 
 ## What's new in 0.7.1
 
-- Keep Visual Active Effects icons beside the sidebar when window positioning styles stretch them across the map. The panel follows the module's offsets, icon size and UI scale.
+- Keep Visual Active Effects beside the sidebar when restoring a popped-out actor sheet. Prevent PopOut! from mistaking the panel for a child dialog and preserve the configured icon size and offsets even if the panel moves outside the game interface.
 - Leave CSS-positioned panels out of prompt centering and saved window layouts. Preserve positioning options supplied by Foundry and its modules.
 
 ## What's new in 0.7.0

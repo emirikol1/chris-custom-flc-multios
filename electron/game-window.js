@@ -2713,7 +2713,9 @@ function openGameWindow(payload, gpuPrefsPath) {
   });
   win.webContents.on('dom-ready', () => {
     if (isGamePageUrl(win.webContents.getURL())) {
-      applyEffectsPanelStyles(win.webContents).catch(() => {});
+      applyEffectsPanelStyles(win.webContents).catch(() => {
+        if (!win.isDestroyed()) logWarn('[game-window] effects panel protection unavailable');
+      });
     }
     armLogoutIntent(win).catch(() => {});
     slowCache.onDomReady(win);
