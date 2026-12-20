@@ -13,8 +13,15 @@
           <h1 class="app-title"><a href="https://github.com/emirikol1/chris-custom-flc-multios">Chris's Custom FLC MultiOS</a></h1>
           <span class="version-badge" id="app-version" hidden></span>
         </div>
-        <div class="settings-io" role="group" aria-label="Settings backup">
-          <button type="button" class="btn btn-secondary btn-sm" id="settings-import-btn" title="Import servers, Mud setup, preferences and window layouts from a JSON file">Import</button>
+        <div class="settings-io" role="group" aria-label="Appearance and backups">
+          <label for="theme-picker" class="sr-only">Theme</label>
+          <select id="theme-picker" title="Join and server configuration theme">
+            <option value="dark">Dark</option>
+            <option value="ember">Ember</option>
+            <option value="light">Light</option>
+            <option value="system">System</option>
+          </select>
+          <button type="button" class="btn btn-secondary btn-sm" id="settings-import-btn" title="Import a settings backup or an original FLC server list">Import</button>
           <button type="button" class="btn btn-secondary btn-sm" id="settings-export-btn" title="Export servers, Mud setup, preferences and window layouts to a JSON file">Export</button>
         </div>
       </div>
@@ -37,9 +44,8 @@
             <div class="webgl-override" role="group" aria-label="WebGL override">
               <label class="sr-only" for="webgl-override-select">WebGL mode</label>
               <select id="webgl-override-select" aria-describedby="webgl-status">
-                <option value="auto">Auto (hardware)</option>
-                <option value="hardware">Force Hardware</option>
-                <option value="software">Force Software</option>
+                <option value="auto">Auto</option>
+                <option value="software">Force software</option>
               </select>
             </div>
           </div>
@@ -68,8 +74,10 @@
             <button type="button" class="btn btn-primary btn-sm" id="add-server-btn" title="Open the server configuration window">Add Server</button>
           </span>
         </div>
+        <input type="search" id="server-search" placeholder="Find by server, address, user or notes" autocomplete="off" aria-label="Find a server" hidden />
+        <p class="empty-hint" id="server-no-match" role="status" hidden>No matching servers. Clear the search to see all servers.</p>
         <div id="server-list-body" class="panel-body">
-          <p class="empty-hint" id="server-list-empty" hidden>No servers yet. Press <strong>Add Server</strong> to configure one.</p>
+          <p class="empty-hint" id="server-list-empty" hidden>Add your first game with <strong>Add Server</strong>, or use <strong>Import</strong> to open a settings backup or an FLC server list.</p>
           <div id="server-list" class="server-list" role="list"></div>
         </div>
       </section>

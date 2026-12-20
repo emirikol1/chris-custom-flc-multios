@@ -2,7 +2,50 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { importFromFlc } from '../electron/flc-import.js';
+import { importFromFlc, parseFlcExport } from '../electron/flc-import.js';
+
+describe('parseFlcExport', () => {
+  const remote = { id: 'r1', label: 'Table', url: 'https://table.example/test' };
+
+  it('imports v8 and v9 remote fields only, with automatic login off', () => {
+    const result = parseFlcExport({
+      servers: [
+        { ...remote, notes: 'weekly', order: 3 },
+        { ...remote, id: 'r2', username: 'Bob', password: ' pw ', autoJoin: true, promptGlow: 'red' },
+      ],
+      nodeservers: [{ id: 'local', label: 'Local Foundry', url: 'http://localhost:30000' }],
+    });
+    expect(result).toEqual({
+      servers: [
+        { ...remote, notes: 'weekly', order: 3, autoJoin: false },
+        { ...remote, id: 'r2', notes: '', order: 1, password: ' pw ', autoJoin: false },
+      ],
+      localCount: 1,
+      passwordCount: 1,
+      skipped: 0,
+    });
+  });
+
+  it('skips invalid remote rows and duplicate IDs without counting their passwords', () => {
+    const result = parseFlcExport({
+      servers: [null, {}, { ...remote, label: '  ' }, { ...remote, id: '' },
+        { ...remote, url: 'ftp://invalid.example/' }, { ...remote, url: 'file:///tmp/invalid' },
+        { ...remote, url: 'http://user:pw@host.test' }, { ...remote, url: 'https://' },
+        { ...remote, url: 'http://localhost:30000', password: '' }, { ...remote, password: 'ignored' }],
+      nodeservers: [],
+    });
+    expect(result).toMatchObject({ localCount: 0, passwordCount: 0, skipped: 9 });
+    expect(result.servers).toHaveLength(1);
+    expect(result.servers[0].url).toBe('http://localhost:30000/');
+    expect(result.servers[0].password).toBeUndefined();
+  });
+
+  it('requires the two arrays of an FLC export', () => {
+    for (const input of [null, {}, { servers: [remote] }, { servers: [], nodeservers: {} }]) {
+      expect(parseFlcExport(input)).toBeNull();
+    }
+  });
+});
 
 describe('importFromFlc', () => {
   const cleanups = [];

@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const { normalizeUrl } = require('./server-url');
 const {
   isExplicitPromptGlowStrength,
   isKnownPromptGlow,
@@ -48,33 +49,6 @@ function withClonedAppearance(servers, data) {
   if (!fromId) return incoming;
   const source = servers.find((server) => server.id === fromId);
   return { ...pickPromptAppearance(source), ...incoming };
-}
-
-/**
- * @param {string} input
- * @returns {string}
- */
-function normalizeUrl(input) {
-  const trimmed = String(input).trim();
-  if (!trimmed) {
-    throw new Error('URL is required');
-  }
-  let candidate = trimmed;
-  if (!/^https?:\/\//i.test(candidate)) {
-    candidate = `https://${candidate}`;
-  }
-  try {
-    const parsed = new URL(candidate);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      throw new Error('URL must use http or https');
-    }
-    return parsed.href;
-  } catch (err) {
-    if (err instanceof TypeError || err.message === 'URL must use http or https') {
-      throw new Error(`Invalid URL: ${trimmed}`);
-    }
-    throw err;
-  }
 }
 
 /**

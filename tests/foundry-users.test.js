@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { fetchJoinPageUsers, joinPageUrl, parseJoinPageUsers } from '../electron/foundry-users.js';
+import { normalizeUrl } from '../electron/store.js';
 
 const HTML = `
 <html><body><form id="join-game">
@@ -33,6 +34,23 @@ describe('joinPageUrl', () => {
   it('rejects non-http schemes', () => {
     expect(() => joinPageUrl('ftp://example.com')).toThrow();
   });
+  it.each([
+    ['example.com:30000/vtt/game/?unused#id', 'https://example.com:30000/vtt/join'],
+    ['host:30000/setup', 'https://host:30000/join'],
+    ['localhost:30000/join/', 'https://localhost:30000/join'],
+    ['http://[::1]:30000/vtt/game', 'http://[::1]:30000/vtt/join'],
+    ['https://example.com/game-night/part%201/', 'https://example.com/game-night/part%201/join'],
+  ])('uses the same join URL before and after saving %s', (input, expected) => {
+    expect(joinPageUrl(input)).toBe(expected);
+    expect(joinPageUrl(normalizeUrl(input))).toBe(expected);
+  });
+  it.each(['ftp://example.com', 'javascript:alert(1)', 'javascript:0', 'file:///tmp/file',
+    'data:text/plain,abc', 'https://user:secret@example.com/game', 'user@example.com', 'localhost:99999'])(
+    'rejects invalid addresses consistently for Get Users and Save (%s)', (input) => {
+      expect(() => normalizeUrl(input)).toThrow();
+      expect(() => joinPageUrl(input)).toThrow();
+    },
+  );
 });
 
 describe('fetchJoinPageUsers', () => {

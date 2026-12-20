@@ -384,6 +384,44 @@ describe('injected autologin body', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('waits for actual users and a working join button before submitting once', () => {
+    const win = makeFakeWindow();
+    const dom = makeFakeDom({ options: [OPTIONS[0]] });
+    run(win, dom.document);
+    expect(win.statuses).toEqual([]);
+    dom.select.options = OPTIONS;
+    dom.button.disabled = true;
+    vi.advanceTimersByTime(AUTOLOGIN_POLL_MS);
+    expect(dom.password.value).toBe('');
+    dom.button.disabled = false;
+    vi.advanceTimersByTime(AUTOLOGIN_POLL_MS * 2);
+    expect(dom.button.clicks).toBe(1);
+    expect(win.statuses).toEqual([{ matched: true, submitted: true }]);
+  });
+
+  it('never fills credentials or claims success without a submission target', () => {
+    const win = makeFakeWindow();
+    const dom = makeFakeDom({ withForm: false, withButton: false });
+    run(win, dom.document);
+    vi.advanceTimersByTime(AUTOLOGIN_TIMEOUT_MS);
+    expect(win.statuses).toEqual([]);
+    expect(dom.password.value).toBe('');
+  });
+
+  it('lets the player take over while the user list is loading', () => {
+    const win = makeFakeWindow();
+    const dom = makeFakeDom({ options: [] });
+    let listener;
+    dom.document.addEventListener = (_type, fn) => { listener = fn; };
+    dom.document.removeEventListener = () => { listener = null; };
+    run(win, dom.document);
+    listener({ isTrusted: true, target: dom.password });
+    dom.select.options = OPTIONS;
+    vi.advanceTimersByTime(AUTOLOGIN_TIMEOUT_MS);
+    expect(dom.button.clicks).toBe(0);
+    expect(listener).toBeNull();
+  });
+
   it('gives up quietly after the timeout when the form never appears', () => {
     const win = makeFakeWindow({ withObserver: true });
     const emptyDocument = { documentElement: {}, querySelector: () => null };

@@ -788,6 +788,20 @@ describe('nettrace ipc', () => {
     expect(await handlers.get('nettrace:get')({}, 's1', {})).toBeNull();
   });
 
+  it('returns a copy error without logging the trace on a rejected clipboard write', async () => {
+    logs.length = 0;
+    const { handlers, ipcMain } = handlersOf();
+    registerNetTraceIpc({
+      ...deps(),
+      ipcMain,
+      clipboard: { writeText: async (text) => { throw new Error(text); } },
+    });
+    await handlers.get('nettrace:run')({}, 'copy-test');
+    expect(await handlers.get('nettrace:copy')({}, 'copy-test')).toEqual({ ok: false, reason: 'Error' });
+    expect(JSON.stringify(logs)).not.toContain('addresses: hidden');
+    forgetNetTrace('copy-test');
+  });
+
   it('rejects a second run while one is in progress', async () => {
     forgetNetTrace('s2');
     let release;

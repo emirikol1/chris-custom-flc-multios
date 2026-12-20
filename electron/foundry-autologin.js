@@ -135,7 +135,12 @@ try {
   var timeoutId = null;
   var observer = null;
 
+  // A player who starts typing while Foundry loads takes over the form.
+  var manualInput = function (event) {
+    if (event.isTrusted && event.target && (event.target.name === 'userid' || event.target.name === 'password')) finish();
+  };
   var cleanup = function () {
+    if (document.removeEventListener) document.removeEventListener('input', manualInput, true);
     if (intervalId !== null) { try { window.clearInterval(intervalId); } catch (ignored) {} intervalId = null; }
     if (timeoutId !== null) { try { window.clearTimeout(timeoutId); } catch (ignored) {} timeoutId = null; }
     if (observer) { try { observer.disconnect(); } catch (ignored) {} observer = null; }
@@ -179,11 +184,22 @@ try {
       options.push({ value: opt.value, text: opt.text != null ? opt.text : (opt.textContent || '') });
     }
 
+    // Foundry can mount the select before adding its users.
+    if (!options.some(function (opt) { return !!opt.value; })) return false;
     var value = matchUserOption(options, CREDS.username);
     if (value === null) {
       finish();
       report({ matched: false, userCount: options.length });
       return true;
+    }
+
+    var button = scope.querySelector('button[name="join"]');
+    var pw = scope.querySelector('input[name="password"]');
+    if (CREDS.password && !pw) return false;
+    if (button && button.disabled) return false;
+    if ((!button || typeof button.click !== 'function')
+      && (!form || (typeof form.requestSubmit !== 'function' && typeof form.submit !== 'function'))) {
+      return false;
     }
 
     // Mark done before touching the DOM so a re-entrant call cannot double-submit.
@@ -192,16 +208,12 @@ try {
     select.value = value;
     fire(select, 'change');
 
-    var pw = scope.querySelector('input[name="password"]')
-      || document.querySelector('input[name="password"]');
     if (pw && CREDS.password) {
       pw.value = CREDS.password;
       fire(pw, 'input');
       fire(pw, 'change');
     }
 
-    var button = scope.querySelector('button[name="join"]')
-      || document.querySelector('button[name="join"]');
     if (button && typeof button.click === 'function') {
       button.click();
     } else if (form && typeof form.requestSubmit === 'function') {
@@ -225,6 +237,7 @@ try {
   };
 
   if (!guardedAttempt()) {
+    if (document.addEventListener) document.addEventListener('input', manualInput, true);
     intervalId = window.setInterval(guardedAttempt, ${AUTOLOGIN_POLL_MS});
     timeoutId = window.setTimeout(function () {
       if (!window.__flcAutologinDone) finish();

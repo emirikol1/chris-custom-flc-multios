@@ -215,11 +215,11 @@ function registerIpc() {
   ipcMain.handle(IPC.message, (event) => buildAdminMessage({
     proxy: proxyFor(idFromEvent(event, '')),
   }));
-  ipcMain.handle(IPC.copy, (event, serverId) => {
+  ipcMain.handle(IPC.copy, async (event, serverId) => {
     const text = buildAdminMessage({ proxy: proxyFor(idFromEvent(event, serverId)) });
     try {
       if (!clip || typeof clip.writeText !== 'function') return false;
-      clip.writeText(text);
+      await clip.writeText(text);
       return true;
     } catch {
       return false;
@@ -241,7 +241,7 @@ function registerIpc() {
  * @param {{
  *   filePath?: string,
  *   logInfo?: (msg: string, ...args: unknown[]) => void,
- *   clipboard?: { writeText: (text: string) => void },
+ *   clipboard?: { writeText: (text: string) => Promise<void> },
  *   notify?: () => void,
  * }} opts
  */

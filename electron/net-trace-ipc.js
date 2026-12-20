@@ -180,7 +180,7 @@ function registerNetTraceIpc(deps) {
       const view = await viewNetTrace(serverId, Boolean(opts && opts.includeAddresses));
       if (!view) return { ok: false, reason: 'empty' };
       if (!clipboard || typeof clipboard.writeText !== 'function') return { ok: false, reason: 'Error' };
-      clipboard.writeText(view.text);
+      await clipboard.writeText(view.text);
       return { ok: true };
     } catch (err) {
       warn('[nettrace] copy failed', { error: err && err.name ? err.name : 'Error' });

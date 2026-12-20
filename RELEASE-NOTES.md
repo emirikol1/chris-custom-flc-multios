@@ -1,6 +1,16 @@
-# v0.6.6
+# v0.7.0
 
 Chris's Custom FLC MultiOS — Foundry VTT join client for Windows, macOS, and Linux.
+
+## What's new in 0.7.0
+
+- Updated to Electron 45.8.2 and Chromium 156. macOS 13 or newer is required.
+- Find, reorder and check your servers without joining. See the account on each card, choose a theme, and copy a password without showing it.
+- Import original FLC v8/v9 remote server lists. Passwords are optional. Custom backups keep same-address profiles and their layouts separate.
+- Fixed server addresses with ports and Foundry path prefixes. Automatic login waits for delayed user lists and stays on the saved origin. Failed connections offer a retry.
+- The WebGL badge now checks the renderer. Graphics changes use a clean restart, with the redundant hardware override folded into Auto.
+- MUD no longer broadcasts posts to multiple games. Automatic public narration excludes whispers, blind rolls and shared conversation history. Switching AI endpoints no longer reuses the previous key.
+- Linux developers can install a versioned comparison copy with a separate profile using the script in the README.
 
 ## What's new in 0.6.6
 

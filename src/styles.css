@@ -6,7 +6,8 @@
   --border: #2e3444;
   --text: #e8eaef;
   --text-muted: #9aa3b5;
-  --accent: #5b8def;
+  --accent: #80abff;
+  --on-accent: #0d1118;
   --accent-hover: #7aa3f5;
   --danger: #e85d6c;
   --danger-hover: #f07a86;
@@ -15,6 +16,50 @@
   --radius: 8px;
   --shadow: 0 4px 24px rgba(0, 0, 0, 0.35);
   --font: system-ui, -apple-system, "Segoe UI", Roboto, Ubuntu, sans-serif;
+}
+
+:root[data-theme="ember"] {
+  --bg: #191514;
+  --bg-elevated: #231e1b;
+  --bg-card: #302823;
+  --border: #504039;
+  --text: #fff6eb;
+  --text-muted: #cfb6a7;
+  --accent: #f3b479;
+  --accent-hover: #ffd49e;
+  --danger: #ff8e89;
+}
+
+:root[data-theme="system"] {
+  color-scheme: light dark;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+:root:is([data-theme="light"], [data-theme="system"]) {
+  --bg: light-dark(#edf1f7, #12141a);
+  --bg-elevated: light-dark(#fff, #1a1d26);
+  --bg-card: light-dark(#f5f7fb, #1e2230);
+  --border: light-dark(#cad4e2, #2e3444);
+  --text: light-dark(#182136, #e8eaef);
+  --text-muted: light-dark(#4b5a72, #9aa3b5);
+  --accent: light-dark(#285abb, #80abff);
+  --accent-hover: light-dark(#114194, #7aa3f5);
+  --on-accent: light-dark(white, #0d1118);
+  --danger: light-dark(#ae2538, #ff808a);
+  --warn: light-dark(#86560b, #e6b84d);
+  --success: light-dark(#156c44, #5ecf8a);
+}
+
+[hidden] {
+  display: none !important;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 *,
@@ -157,7 +202,9 @@ body {
   gap: 0.45rem;
 }
 
-.webgl-override select {
+.webgl-override select,
+#theme-picker,
+#server-search {
   font: inherit;
   font-size: 0.85rem;
   padding: 0.35rem 0.5rem;
@@ -171,7 +218,7 @@ body {
 /* Main */
 .app-main {
   overflow-anchor: none;
-  max-width: 42rem;
+  max-width: 50rem;
   margin: 0 auto;
   padding: 1.25rem 1rem 2.5rem;
   display: flex;
@@ -425,7 +472,7 @@ body {
 
 .form-row-split {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0.75rem;
 }
 
@@ -445,6 +492,10 @@ body {
 .password-field select {
   flex: 1;
   min-width: 0;
+}
+
+#server-password {
+  flex-basis: 5rem;
 }
 
 #server-username-manual {
@@ -545,7 +596,7 @@ body {
 
 .btn-primary {
   background: var(--accent);
-  color: #0d1118;
+  color: var(--on-accent);
   font-weight: 600;
   border-color: var(--accent);
 }
@@ -633,7 +684,7 @@ body {
 
 .server-card {
   display: grid;
-  grid-template-columns: 1fr auto;
+  grid-template-columns: minmax(0, 1fr) minmax(14rem, auto);
   gap: 0.75rem 1rem;
   align-items: start;
   padding: 0.85rem 1rem;
@@ -642,10 +693,47 @@ body {
   border-radius: var(--radius);
 }
 
-@media (max-width: 480px) {
+@media (max-width: 620px) {
   .server-card {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
+  .server-card .server-card-actions {
+    justify-content: flex-start;
+  }
+  .app-header {
+    position: static;
+  }
+}
+
+#server-search {
+  width: 100%;
+  cursor: text;
+  padding: 0.55rem 0.7rem;
+  margin-bottom: 0.8rem;
+}
+
+.collapsed #server-search {
+  margin: 0.65rem 0 0;
+}
+
+.server-order {
+  display: inline-flex;
+  gap: 0.25rem;
+  margin-right: auto;
+}
+
+.server-user, .server-status {
+  margin: 0.15rem 0;
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+
+.server-status {
+  color: var(--warn);
+}
+
+.server-status.ok {
+  color: var(--success);
 }
 
 .server-card-body {
@@ -672,6 +760,7 @@ body {
 .server-card-notes {
   margin: 0;
   font-size: 0.85rem;
+  overflow-wrap: anywhere;
   color: var(--text-muted);
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -705,6 +794,7 @@ body {
   display: flex;
   flex-wrap: wrap;
   gap: 0.4rem;
+  max-width: 16rem;
   justify-content: flex-end;
 }
 

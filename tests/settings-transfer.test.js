@@ -5,6 +5,7 @@ import {
   buildExport,
   mergeServers,
   parseImport,
+  remapWindowState,
 } from '../electron/settings-transfer.js';
 
 const SERVER_A = {
@@ -49,6 +50,31 @@ describe('buildExport', () => {
 });
 
 describe('parseImport', () => {
+  it('accepts a remote FLC list only when requested, ignoring unrelated settings', () => {
+    const text = JSON.stringify({
+      servers: [{ id: 'a', label: 'Alpha', url: SERVER_A.url, password: 'secret' }],
+      nodeservers: [{ id: 'local' }],
+      aiProvider: { baseUrl: 'https://example.test/' },
+      appPrefs: { mudEnabled: true },
+    });
+    expect(parseImport(text)).toEqual({ ok: false, error: 'not_settings_file' });
+    const result = parseImport(text, { allowFlc: true });
+    expect(result.flc).toEqual({ skipped: 0, localCount: 1, passwordCount: 1 });
+    expect(Object.keys(result.bundle)).toEqual(['servers']);
+    const imported = mergeServers([SERVER_A], result.bundle.servers, { appendOnly: true });
+    expect(imported.servers[0]).toEqual(SERVER_A);
+    expect(imported.servers[1]).toMatchObject({ autoJoin: false, password: 'secret' });
+    expect(imported.servers[1].id).not.toBe(SERVER_A.id);
+    expect(imported).toMatchObject({ added: 1, updated: 0, skipped: 0 });
+  });
+
+  it('never treats a foreign or unsupported custom backup as an FLC list', () => {
+    for (const fields of [{ app: 'foreign' }, { app: APP_ID, format: 999 }, { format: 1 }]) {
+      const text = JSON.stringify({ ...fields, servers: [SERVER_A], nodeservers: [] });
+      expect(parseImport(text, { allowFlc: true }).ok).toBe(false);
+    }
+  });
+
   it('round-trips an export', () => {
     const doc = buildExport({ servers: [SERVER_A], windowState: { game: { width: 1 } } });
     const res = parseImport(JSON.stringify(doc));
@@ -88,6 +114,93 @@ describe('parseImport', () => {
 });
 
 describe('mergeServers', () => {
+  it('round-trips multiple accounts and cloned profiles for one URL, including their layouts', () => {
+    const rows = [
+      { ...SERVER_A, password: 'quinn' },
+      { ...SERVER_A, id: 'ab', username: 'Bob', password: 'bob' },
+      { ...SERVER_A, id: 'abc', label: 'Different monitor', promptGlow: 'green' },
+    ];
+    const imported = mergeServers([], rows);
+    expect(imported).toMatchObject({ added: 3, updated: 0, skipped: 0 });
+    const [quinn, bob, clone] = imported.servers;
+    expect(clone.password).toBeUndefined();
+    expect(bob.password).toBe('bob');
+    const again = mergeServers(imported.servers, rows.slice().reverse());
+    expect(again).toMatchObject({ added: 0, updated: 3 });
+    expect(again.servers).toEqual(imported.servers);
+    const remapped = remapWindowState({
+      game: { width: 1000 },
+      join: { width: 900 },
+      'game:a': { width: 1200 },
+      'game:ab:layout': { windows: [] },
+      'game:ab:popout:Actor:1': { x: 4 },
+      'game:abc:mud': { x: 3 },
+      'game:abc:stats': { x: 5 },
+      'game:skipped:layout': { windows: [] },
+    }, again.idMap);
+    expect(remapped).toEqual({
+      game: { width: 1000 },
+      join: { width: 900 },
+      [`game:${quinn.id}`]: { width: 1200 },
+      [`game:${bob.id}:layout`]: { windows: [] },
+      [`game:${bob.id}:popout:Actor:1`]: { x: 4 },
+      [`game:${clone.id}:mud`]: { x: 3 },
+      [`game:${clone.id}:stats`]: { x: 5 },
+    });
+  });
+
+  it('reserves exact profile matches before trying a URL match', () => {
+    const result = mergeServers([SERVER_A], [
+      { ...SERVER_A, id: 'copy', password: 'new' },
+      { ...SERVER_A, label: 'Renamed' },
+    ]);
+    expect(result).toMatchObject({ added: 1, updated: 1 });
+    expect(result.servers[0].label).toBe('Renamed');
+    expect(result.servers[0].password).toBeUndefined();
+    expect(result.idMap.get('a')).toBe('a');
+    expect(result.idMap.get('copy')).toBe(result.servers[1].id);
+  });
+
+  it('leaves unrelated layouts intact when an import has no matching server', () => {
+    const global = { 'game:stats': { width: 720 }, 'game:popout-1': { x: 8 } };
+    const states = { ...global, 'game:a': { width: 840 } };
+    expect(remapWindowState(states)).toEqual(states);
+    expect(remapWindowState(states, new Map())).toEqual(global);
+  });
+
+  it('matches a local profile only once and skips duplicate source IDs', () => {
+    const result = mergeServers([SERVER_A], [
+      { ...SERVER_A, id: 'old1' },
+      { ...SERVER_A, id: 'old2' },
+      { ...SERVER_A, id: 'old1', username: 'Smith' },
+    ]);
+    expect(result).toMatchObject({ added: 1, updated: 1, skipped: 1 });
+    expect(result.servers[0].username).toBe('Quinn');
+    expect(result.idMap.get('old1')).toBe('a');
+    expect(result.idMap.get('old2')).toBe(result.servers[1].id);
+  });
+
+  it('does not overwrite a different account or a case-sensitive route on the same host', () => {
+    const original = { ...SERVER_A, url: 'https://alpha.example/World', password: 'secret' };
+    const result = mergeServers([original], [
+      { ...SERVER_A, id: 'b', url: original.url, username: 'Bob' },
+      { ...SERVER_A, id: 'c', url: 'https://alpha.example/world' },
+    ]);
+    expect(result).toMatchObject({ added: 2, updated: 0 });
+    expect(result.servers[0]).toEqual(original);
+    expect(result.servers.slice(1).every((row) => row.password === undefined)).toBe(true);
+  });
+
+  it('clears stale credentials when an ID changes user or address', () => {
+    const existing = [{ ...SERVER_A, password: 'secret' }];
+    const changedUser = mergeServers(existing, [{ ...SERVER_A, username: 'Bob' }]);
+    expect(changedUser.servers[0].username).toBe('Bob');
+    expect(changedUser.servers[0].password).toBeUndefined();
+    const changedServer = mergeServers(existing, [{ id: 'a', url: 'https://another.example/' }]);
+    expect(changedServer.servers[0].username).toBeUndefined();
+    expect(changedServer.servers[0].password).toBeUndefined();
+  });
+
   it('updates by id, updates by URL, adds new, skips invalid', () => {
     const existing = [SERVER_A, { id: 'b', label: 'Beta', url: 'https://beta.example/', order: 1 }];
     const incoming = [

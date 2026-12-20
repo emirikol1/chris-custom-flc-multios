@@ -293,16 +293,19 @@ const FOUNDRY_CAPTURE_SOURCE = `(function() {
 
   function kindFromDoc(m) {
     try {
-      if (m.whisper && m.whisper.length) return 'whisper';
-      if (m.isRoll || (m.rolls && m.rolls.length)) return 'roll';
+      if (m.blind || (m.whisper && m.whisper.length)) return 'whisper';
       var STYLES = (typeof CONST !== 'undefined' && CONST.CHAT_MESSAGE_STYLES) ? CONST.CHAT_MESSAGE_STYLES : {};
       var TYPES = (typeof CONST !== 'undefined' && CONST.CHAT_MESSAGE_TYPES) ? CONST.CHAT_MESSAGE_TYPES : {};
       var style = m.style;
       var type = m.type;
-      if (style === STYLES.WHISPER || type === TYPES.WHISPER) return 'whisper';
-      if (style === STYLES.EMOTE || type === TYPES.EMOTE) return 'emote';
-      if (style === STYLES.OOC || type === TYPES.OOC) return 'ooc';
-      if (style === STYLES.IC || type === TYPES.IC) return 'ic';
+      function matches(name) {
+        return (style != null && style === STYLES[name]) || (type != null && type === TYPES[name]);
+      }
+      if (matches('WHISPER')) return 'whisper';
+      if (m.isRoll || (m.rolls && m.rolls.length)) return 'roll';
+      if (matches('EMOTE')) return 'emote';
+      if (matches('OOC')) return 'ooc';
+      if (matches('IC')) return 'ic';
       var cls = String(m.flags && m.core && m.flags.core || '');
       if (String(cls).toLowerCase().indexOf('roll') >= 0) return 'roll';
     } catch (e) {}
@@ -497,14 +500,17 @@ const FOUNDRY_POST_SOURCE = `(function(payload) {
         if (STYLES && STYLES.OOC !== undefined) data.style = STYLES.OOC;
         else if (TYPES && TYPES.OOC !== undefined) data.type = TYPES.OOC;
       }
-      return Promise.resolve(ChatMessage.create(data)).then(function() {
+      return Promise.resolve(ChatMessage.create(data)).then(function(message) {
+        if (!message) return { ok: false, reason: 'create' };
         return { ok: true, path: 'create' };
       }).catch(function() { return { ok: false, reason: 'create' }; });
     }
     if (window.ui && ui.chat && typeof ui.chat.processMessage === 'function') {
       var cmd = speakAs === 'token' ? '/ic ' : '/ooc ';
-      ui.chat.processMessage(cmd + content);
-      return { ok: true, path: 'processMessage' };
+      return Promise.resolve(ui.chat.processMessage(cmd + content)).then(function(result) {
+        if (result === false) return { ok: false, reason: 'processMessage' };
+        return { ok: true, path: 'processMessage' };
+      }).catch(function() { return { ok: false, reason: 'processMessage' }; });
     }
   } catch (e) {
     return { ok: false, reason: 'processMessage' };

@@ -1,4 +1,47 @@
+'use strict';
+
 const fs = require('fs');
+const { normalizeUrl } = require('./store');
+
+/**
+ * FLC v8/v9 exports separate remote connections from locally hosted games.
+ * Import only the remote fields known to those versions. An FLC password
+ * has no associated Foundry username and must never trigger a login.
+ * @param {unknown} data
+ * @returns {{ servers: object[], localCount: number, skipped: number, passwordCount: number } | null}
+ */
+function parseFlcExport(data) {
+  if (!data || !Array.isArray(data.servers) || !Array.isArray(data.nodeservers)) return null;
+  const servers = [];
+  const seen = new Set();
+  let passwordCount = 0;
+  for (const row of data.servers) {
+    if (!row || typeof row.id !== 'string' || !row.id.trim() || seen.has(row.id)
+      || typeof row.label !== 'string' || !row.label.trim()
+      || typeof row.url !== 'string' || !/^https?:\/\//i.test(row.url.trim())) continue;
+    let url;
+    try {
+      url = normalizeUrl(row.url);
+    } catch {
+      continue;
+    }
+    const server = {
+      id: row.id,
+      label: row.label.trim(),
+      url,
+      notes: typeof row.notes === 'string' ? row.notes : '',
+      order: Number.isFinite(row.order) ? row.order : servers.length,
+      autoJoin: false,
+    };
+    if (typeof row.password === 'string' && row.password) {
+      server.password = row.password;
+      passwordCount += 1;
+    }
+    seen.add(row.id);
+    servers.push(server);
+  }
+  return { servers, localCount: data.nodeservers.length, skipped: data.servers.length - servers.length, passwordCount };
+}
 
 /**
  * Map a FLC-shaped { servers: [] } file to our schema.
@@ -30,15 +73,12 @@ function importFromFlc(flcServersJsonPath) {
     console.warn('importFromFlc: unexpected shape, expected { servers: [] }');
     return [];
   }
-  return data.servers.map((s) => ({
-    id: s.id,
-    label: s.label ?? '',
-    url: s.url ?? '',
-    notes: s.notes ?? '',
-    order: s.order ?? 0,
-  }));
+  // The legacy file helper reads just servers.json and omits credentials.
+  const { servers } = parseFlcExport({ servers: data.servers, nodeservers: [] });
+  return servers.map(({ id, label, url, notes, order }) => ({ id, label, url, notes, order }));
 }
 
 module.exports = {
   importFromFlc,
+  parseFlcExport,
 };

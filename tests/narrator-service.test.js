@@ -1,10 +1,133 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createNarratorService } from '../electron/narrator-service.js';
+import { buildCaptureSource, FOUNDRY_POST_SOURCE } from '../electron/foundry-chat-bridge.js';
 import { applyCombatEvent, loadScoreboard, saveScoreboard } from '../electron/combat-stats.js';
 import { ensureNarratorLayout, loadSession } from '../electron/narrator-store.js';
+
+const gameA = { processId: 1, frameToken: 'a', url: 'https://one.example/game' };
+const gameB = { processId: 2, frameToken: 'b', url: 'https://two.example/game' };
+
+describe('MUD chat destinations', () => {
+  function fixture({ onTestFinished }) {
+    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flc-narr-target-'));
+    onTestFinished(() => fs.rmSync(rootDir, { recursive: true, force: true }));
+    const frames = [gameA];
+    const chat = vi.fn(async () => ({ content: 'The fighter hits.', model: 'test' }));
+    const post = vi.fn(async () => ({ ok: true }));
+    const service = createNarratorService({
+      rootDir,
+      liveGameFrames: () => frames,
+      credsLoader: () => ({ ok: true, model: 'test' }),
+      clientFactory: () => ({ chat }),
+      postToFoundry: post,
+    });
+    service.setPostToFoundry(true);
+    return { service, frames, chat, post };
+  }
+
+  it('keeps whispers local and excludes their history from the next automatic post', async (ctx) => {
+    const { service, chat, post } = fixture(ctx);
+    const target = service.capturePostTarget(gameA);
+    await service.handleFoundryLine({ kind: 'whisper', speaker: 'Private', text: 'secret plan' }, target);
+    await service.handleFoundryLine({ className: 'chat-message whisper', text: 'another secret' }, target);
+    expect(post).not.toHaveBeenCalled();
+    const line = await service.handleFoundryLine({ kind: 'roll', text: 'attack' }, target);
+    expect(line.posted).toBe(true);
+    expect(post).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ content: expect.stringContaining('[MUD]') }), gameA);
+    const publicMessages = chat.mock.calls.at(-1)[0].messages;
+    expect(publicMessages.map((m) => m.role)).toEqual(['system', 'user']);
+    expect(JSON.stringify(publicMessages)).not.toContain('secret');
+  });
+
+  it('refuses missing or unrelated senders and never reroutes a queued line', async (ctx) => {
+    const { service, frames, post } = fixture(ctx);
+    const line = { kind: 'ic', text: 'attack' };
+    await service.handleFoundryLine(line, service.capturePostTarget(null));
+    await service.handleFoundryLine(line, service.capturePostTarget(gameB));
+    const earlier = service.capturePostTarget(gameA);
+    frames[0] = gameB;
+    const result = await service.handleFoundryLine(line, earlier);
+    expect(result).toMatchObject({ ok: true, posted: false, mudText: 'The fighter hits.' });
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it('blocks ambiguous requests even if the other window closes during processing', async (ctx) => {
+    const { service, frames, post } = fixture(ctx);
+    frames.push(gameB);
+    const target = service.capturePostTarget(gameA);
+    const failed = await service.handleUserQuestion('send to game chat');
+    expect(failed).toMatchObject({ ok: false, posted: false, message: expect.stringMatching(/multiple|more than one/i) });
+    frames.pop();
+    const line = await service.handleFoundryLine({ text: 'hit' }, target);
+    expect(line.posted).toBe(false);
+    frames.length = 0;
+    expect(await service.handleUserQuestion('send a summary to Foundry')).toMatchObject({
+      ok: false, posted: false, message: expect.stringMatching(/join|open/i),
+    });
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it('rechecks the game after generation and reports failed manual and automatic sends', async (ctx) => {
+    const { service, frames, chat, post } = fixture(ctx);
+    chat.mockImplementationOnce(async () => {
+      frames[0] = gameB;
+      return { content: 'A hit.' };
+    });
+    const result = await service.handleUserQuestion('post a summary to game chat');
+    expect(result).toMatchObject({ ok: false, posted: false });
+    expect(post).not.toHaveBeenCalled();
+    post.mockResolvedValueOnce({ ok: false, reason: 'no-chat' });
+    const send = await service.handleUserQuestion('send to game chat');
+    expect(send).toMatchObject({ ok: false, posted: false, message: expect.stringMatching(/chat/i) });
+    post.mockRejectedValueOnce(new Error('frame gone'));
+    const auto = await service.handleFoundryLine({ text: 'attack' }, service.capturePostTarget(gameB));
+    expect(auto).toMatchObject({ ok: true, posted: false, postError: expect.any(String) });
+    post.mockResolvedValueOnce(undefined);
+    expect((await service.handleUserQuestion('send to game chat')).posted).toBe(false);
+  });
+
+  it('reports an asynchronously rejected Foundry chat fallback', async () => {
+    const ui = { chat: { processMessage: async () => { throw new Error('rejected'); } } };
+    const send = new Function('window', 'ui', `return ${FOUNDRY_POST_SOURCE}`)({ ui }, ui);
+    expect(await send({ content: 'hit' })).toEqual({ ok: false, reason: 'processMessage' });
+  });
+
+  it('honors a cancelled or successful ChatMessage creation', async () => {
+    const ChatMessage = { create: vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce({ id: 'new' }), getSpeaker: () => ({}) };
+    const send = new Function('ChatMessage', `return ${FOUNDRY_POST_SOURCE}`)(ChatMessage);
+    expect(await send({ content: 'hit' })).toEqual({ ok: false, reason: 'create' });
+    expect(await send({ content: 'hit' })).toEqual({ ok: true, path: 'create' });
+  });
+
+  it.each([['style', 'CHAT_MESSAGE_STYLES'], ['type', 'CHAT_MESSAGE_TYPES']])(
+    'recognizes public chat and private rolls when only Foundry %s is available',
+    (field, constants) => {
+      const hooks = {};
+      const kinds = [];
+      const window = {
+        game: { ready: true, messages: [] },
+        Hooks: { on: (name, handler) => { hooks[name] = handler; } },
+        flcGame: { chatLine: ({ kind }) => kinds.push(kind) },
+      };
+      const document = {
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        createElement: () => ({ textContent: 'event' }),
+      };
+      const capture = new Function('window', 'game', 'Hooks', 'document', 'MutationObserver', 'CONST', buildCaptureSource());
+      capture(window, window.game, window.Hooks, document, class { observe() {} }, {
+        [constants]: { OOC: 0, WHISPER: 1 },
+      });
+      hooks.createChatMessage({ [field]: 0, content: 'hello' });
+      hooks.createChatMessage({ [field]: 1, content: 'secret', isRoll: true });
+      hooks.createChatMessage({ [field]: 0, content: 'blind roll', blind: true, isRoll: true });
+      expect(kinds).toEqual(['ooc', 'whisper', 'whisper']);
+    },
+  );
+});
 
 describe('createNarratorService', () => {
   it('keeps commentary and discussion contexts separate', async () => {
@@ -61,6 +184,7 @@ describe('createNarratorService', () => {
     const posted = [];
     const service = createNarratorService({
       rootDir: root,
+      liveGameFrames: () => [gameA],
       credsLoader: () => ({
         ok: true,
         baseUrl: 'http://127.0.0.1:1234/v1',
@@ -72,15 +196,16 @@ describe('createNarratorService', () => {
       }),
       postToFoundry: async (text) => {
         posted.push(text);
+        return { ok: true };
       },
       now: () => '2026-01-01T00:00:00.000Z',
     });
 
-    await service.handleFoundryLine({ speaker: 'Grog', text: 'crit', kind: 'roll' });
+    await service.handleFoundryLine({ speaker: 'Grog', text: 'crit', kind: 'roll' }, service.capturePostTarget(gameA));
     expect(posted).toHaveLength(0);
 
     await service.setPostToFoundry(true);
-    await service.handleFoundryLine({ speaker: 'Grog', text: 'crit again', kind: 'roll' });
+    await service.handleFoundryLine({ speaker: 'Grog', text: 'crit again', kind: 'roll' }, service.capturePostTarget(gameA));
     expect(posted).toHaveLength(1);
     expect(posted[0].content.startsWith('[MUD] ')).toBe(true);
     expect(posted[0].speakAs).toBe('ooc');
@@ -217,6 +342,7 @@ describe('createNarratorService', () => {
     const posted = [];
     const service = createNarratorService({
       rootDir: root,
+      liveGameFrames: () => [gameA],
       credsLoader: () => ({
         ok: true,
         baseUrl: 'http://127.0.0.1:1234/v1',

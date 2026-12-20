@@ -18,6 +18,23 @@ const { browserLikeUserAgent } = require('./user-agent');
 const { APP_VERSION } = require('./app-version');
 const { PROJECT_PAGE, launchProjectPage } = require('./project-link');
 
+// The comparison marker lives next to app.asar, only in the local second
+// installation. Set these before reading preferences or initializing logging.
+// Development checkouts keep Chromium state beside their own ignored data.
+const comparison = app.commandLine.hasSwitch('flc-compare')
+  || (app.isPackaged && fs.existsSync(path.join(process.resourcesPath, 'flc-comparison')));
+const desktopClass = comparison ? 'ChrisCustomFLC-' + APP_VERSION : 'ChrisCustomFLCMultiOS';
+if (comparison || !app.isPackaged) {
+  const profile = app.isPackaged
+    ? path.join(app.getPath('appData'), 'chris-custom-flc-multios-' + APP_VERSION)
+    : path.join(getDataDir(), 'chromium');
+  fs.mkdirSync(profile, { recursive: true, mode: 0o700 });
+  app.setPath('userData', profile);
+  app.setPath('sessionData', profile);
+}
+app.commandLine.appendSwitch('class', desktopClass);
+if (comparison && process.platform === 'linux') app.setDesktopName(desktopClass + '.desktop');
+
 const gpuPrefsPath = getGpuPrefsPath();
 const gpuPrefsAtStartup = readGpuPrefs(gpuPrefsPath);
 
@@ -28,8 +45,6 @@ const {
   logDebug,
   registerRendererLogIpc,
 } = require('./logger');
-
-app.commandLine.appendSwitch('class', 'ChrisCustomFLCMultiOS');
 
 // Present as plain Chrome: Foundry's PopOut! module refuses to open windows
 // when it sees " Electron/" in navigator.userAgent. Applies to every session
@@ -65,6 +80,7 @@ const {
   getPreset,
   readProviderConfig,
   writeProviderConfig,
+  savedKeyForEndpoint,
   publicProviderConfig,
   loadProvider,
   testConnection,
@@ -74,7 +90,9 @@ const {
   readStates: readWindowStates,
   writeStates: writeWindowStates,
 } = require('./window-state');
-const { buildExport, parseImport, mergeServers } = require('./settings-transfer');
+const { fetchServerStatus } = require('./server-status');
+const { moveServer } = require('./server-order');
+const { buildExport, parseImport, mergeServers, remapWindowState } = require('./settings-transfer');
 const { isKnownPromptGlow, normalizePromptGlowStrength } = require('./center-prompts');
 const { loadSettings: loadNarratorSettings } = require('./narrator-store');
 const {
@@ -86,7 +104,7 @@ const {
   flushSessionLayoutsForQuit,
   registerGameIpc,
   injectCaptureIntoLiveWindows,
-  runInLiveGameWindows,
+  liveGameFrames,
   hasLiveGameWindows,
   getAutologinContext,
   handleStatsGetContext,
@@ -227,15 +245,18 @@ function isMudEnabled() {
 /**
  * Posts using Foundry's own ChatMessage.create / processMessage in the game page.
  * @param {{ content: string, speakAs: string, alias: string }} payload
+ * @param {import('electron').WebFrameMain} frame
  */
-async function postMudToFoundryChat(payload) {
+async function postMudToFoundryChat(payload, frame) {
+  if (!isMudEnabled()) return { ok: false, reason: 'disabled' };
   const json = JSON.stringify(payload);
-  await runInLiveGameWindows(`(${FOUNDRY_POST_SOURCE})(${json})`);
+  return frame.executeJavaScript(`(${FOUNDRY_POST_SOURCE})(${json})`);
 }
 
 const narratorService = createNarratorService({
   rootDir: narratorRoot,
   credsLoader: () => loadProvider(aiProviderPath),
+  liveGameFrames,
   postToFoundry: postMudToFoundryChat,
 });
 
@@ -292,11 +313,28 @@ function saveServerChoice(serverId, patch, label) {
   }
 }
 
+function publicServers(servers) {
+  return listServers(servers).map(({ password, ...profile }) => profile);
+}
+
 function registerServerIpc() {
+  ipcMain.handle('servers:status', (_event, id) => {
+    const server = loadServers(serversFilePath).find((s) => s.id === id);
+    if (!server) return { ok: false, error: 'missing' };
+    return fetchServerStatus(server.url);
+  });
+
+  ipcMain.handle('servers:move', (_event, id, direction) => {
+    const servers = loadServers(serversFilePath);
+    const next = moveServer(servers, id, direction);
+    if (next !== servers) saveServers(serversFilePath, next);
+    return publicServers(next);
+  });
+
   ipcMain.handle('servers:list', () => {
     ensureServersFile(serversFilePath);
     const servers = loadServers(serversFilePath);
-    return listServers(servers);
+    return publicServers(servers);
   });
 
   ipcMain.handle('servers:add', (_event, data) => {
@@ -305,7 +343,7 @@ function registerServerIpc() {
     const next = addServer(servers, data);
     saveServers(serversFilePath, next);
     sendToJoinWindow('servers:changed', {});
-    return listServers(next);
+    return publicServers(next);
   });
 
   ipcMain.handle('servers:update', (_event, id, patch) => {
@@ -314,7 +352,7 @@ function registerServerIpc() {
     const next = updateServer(servers, id, patch);
     saveServers(serversFilePath, next);
     sendToJoinWindow('servers:changed', {});
-    return listServers(next);
+    return publicServers(next);
   });
 
   ipcMain.handle('servers:get-users', async (_event, url, serverId) => {
@@ -342,7 +380,7 @@ function registerServerIpc() {
     const next = deleteServer(servers, id);
     saveServers(serversFilePath, next);
     sendToJoinWindow('servers:changed', {});
-    return listServers(next);
+    return publicServers(next);
   });
 }
 
@@ -407,7 +445,7 @@ function registerAiIpc() {
     const input = cfg || {};
     // undefined apiKey means "use the saved one" so the user can test without re-typing it.
     if (input.apiKey === undefined) {
-      input.apiKey = readProviderConfig(aiProviderPath).apiKey;
+      input.apiKey = savedKeyForEndpoint(aiProviderPath, input);
     }
     const started = Date.now();
     const result = await testConnection(input);
@@ -473,24 +511,49 @@ function registerSettingsTransferIpc() {
       logError('[main] settings import read failed', err);
       return { ok: false, error: 'read_failed' };
     }
-    const parsed = parseImport(text);
+    const parsed = parseImport(text, { allowFlc: true });
     if (!parsed.ok) {
       logInfo(`[main] settings import rejected: ${parsed.error}`);
       return { ok: false, error: parsed.error };
     }
     const b = parsed.bundle;
+    if (parsed.flc) {
+      const { localCount, skipped, passwordCount } = parsed.flc;
+      if (!b.servers.length) return { ok: false, error: 'no_remote_servers' };
+      const choice = await dialog.showMessageBox(parent, {
+        type: 'question',
+        title: 'Import Foundry Lightweight Client servers',
+        message: 'Add ' + b.servers.length + ' remote server profile(s)?',
+        detail: [
+          'Existing profiles will stay unchanged. Automatic login starts off for these servers.',
+          localCount ? 'Local Node servers skipped: ' + localCount : '',
+          skipped ? 'Invalid or duplicate entries skipped: ' + skipped : '',
+        ].filter(Boolean).join('\n'),
+        ...(passwordCount ? { checkboxLabel: 'Include saved passwords (' + passwordCount + ')', checkboxChecked: false } : {}),
+        buttons: ['Add servers', 'Cancel'],
+        cancelId: 1,
+        defaultId: 0,
+        noLink: true,
+      });
+      if (choice.response !== 0) return { ok: false, canceled: true };
+      if (!choice.checkboxChecked) {
+        for (const server of b.servers) delete server.password;
+      }
+    }
+    let idMap;
     /** @type {{ ok: true, servers: { added: number, updated: number, skipped: number }, applied: string[] }} */
     const summary = { ok: true, servers: { added: 0, updated: 0, skipped: 0 }, applied: [] };
     try {
       if (b.servers) {
         ensureServersFile(serversFilePath);
-        const merged = mergeServers(loadServers(serversFilePath), b.servers);
+        const merged = mergeServers(loadServers(serversFilePath), b.servers, { appendOnly: Boolean(parsed.flc) });
+        idMap = merged.idMap;
         saveServers(serversFilePath, merged.servers);
-        summary.servers = { added: merged.added, updated: merged.updated, skipped: merged.skipped };
+        summary.servers = { added: merged.added, updated: merged.updated, skipped: merged.skipped + (parsed.flc?.skipped || 0) + (parsed.flc?.localCount || 0) };
         summary.applied.push('servers');
       }
       if (b.aiProvider) {
-        // Explicit apiKey (even empty) replaces; missing keeps the current one.
+        // An omitted key is retained only on the same endpoint.
         writeProviderConfig(aiProviderPath, b.aiProvider);
         summary.applied.push('aiProvider');
       }
@@ -501,7 +564,7 @@ function registerSettingsTransferIpc() {
       if (b.windowState) {
         writeWindowStates(getWindowStatePath(), {
           ...readWindowStates(getWindowStatePath()),
-          ...b.windowState,
+          ...remapWindowState(b.windowState, idMap),
         });
         summary.applied.push('windowState');
       }
@@ -530,6 +593,9 @@ function registerNarratorIpc() {
   ipcMain.handle('narrator:ask', async (_event, text) => {
     const result = await narratorService.handleUserQuestion(text);
     if (!result.ok) {
+      if (result.posted === false && result.text) {
+        sendNarratorLine({ channel: 'discussion', html: mudToHtml(result.text), ansi: mudToAnsi(result.text) });
+      }
       sendNarratorStatus({ text: result.message || 'ask failed' });
       return { ok: false, message: result.message };
     }
@@ -630,8 +696,11 @@ function registerNarratorIpc() {
     pushMud(mud, 'move');
   });
 
-  ipcMain.on('foundry:chat-line', (_event, payload) => {
+  ipcMain.on('foundry:chat-line', (event, payload) => {
     if (!isMudEnabled()) return;
+    // Pin the originating document now, before queued messages or AI work.
+    const target = !payload?.historical && narratorService.getSettings().postToFoundry
+      ? narratorService.capturePostTarget(event.senderFrame ?? null) : null;
     chatQueue = chatQueue
       .then(async () => {
         const sanitized = sanitizeChatLine(payload);
@@ -660,9 +729,10 @@ function registerNarratorIpc() {
           return;
         }
 
-        const result = await narratorService.handleFoundryLine(payload);
+        const result = await narratorService.handleFoundryLine(payload, target);
         if (result.ok && result.mudText) {
           pushMud(result.mudText, 'mud');
+          if (result.postError) sendNarratorStatus({ text: result.postError });
         } else if (!result.ok) {
           sendNarratorStatus({ text: result.message || 'AI server error' });
         }
@@ -706,6 +776,12 @@ function createWindow() {
     return { action: 'deny' };
   });
 
+  if (comparison) {
+    win.on('page-title-updated', (event, title) => {
+      event.preventDefault();
+      win.setTitle(title + ' • v' + APP_VERSION + ' comparison');
+    });
+  }
   logInfo('Join-list window opened');
 
   win.on('closed', () => {
@@ -726,6 +802,7 @@ registerSettingsTransferIpc();
 registerServerConfigIpc();
 registerGameIpc(gpuPrefsPath, {
   windowState,
+  getServer: (id) => loadServers(serversFilePath).find((s) => s.id === id),
   isMudEnabled,
   buildCaptureScript: () => buildCaptureSource(loadScoreboard(narratorRoot)),
   setCenterPrompts: (serverId, enabled) => {
@@ -993,7 +1070,7 @@ app.whenReady().then(() => {
   ensureServersFile(serversFilePath);
   const gpuMode = gpuPrefsAtStartup.preferSoftwareWebgl ? 'software' : 'hardware';
   const cacheMb = Math.round(diskCache.limitBytes / (1024 * 1024));
-  logInfo(`Starting ${pkg.name} v${APP_VERSION} (GPU mode: ${gpuMode}, mud: ${isMudEnabled() ? 'on' : 'off'}, cache: ${cacheMb} MB (${diskCache.mode}))`);
+  logInfo(`Starting ${pkg.name} v${APP_VERSION} (GPU preference: ${gpuMode}, mud: ${isMudEnabled() ? 'on' : 'off'}, cache: ${cacheMb} MB (${diskCache.mode}))`);
 
   createWindow();
 
@@ -1045,10 +1122,10 @@ app.on('before-quit', (event) => {
     .then(() => app.quit());
 });
 
-ipcMain.handle('app:copy-text', (_event, text) => {
+ipcMain.handle('app:copy-text', async (_event, text) => {
   if (typeof text !== 'string' || text.length > 2000) return false;
   try {
-    clipboard.writeText(text);
+    await clipboard.writeText(text);
   } catch {
     return false;
   }

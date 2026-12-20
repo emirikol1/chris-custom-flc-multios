@@ -1,7 +1,7 @@
 (function () {
   "use strict";
 
-  /** @type {Array<{id:string,label:string,url:string,notes?:string,order?:number,username?:string,password?:string}>} */
+  /** @type {Array<{id:string,label:string,url:string,notes?:string,order?:number,username?:string}>} */
   let servers = [];
 
 
@@ -9,6 +9,9 @@
 
   const els = {
     serverList: $("#server-list"),
+    search: $("#server-search"),
+    noMatch: $("#server-no-match"),
+    theme: $("#theme-picker"),
     serverListEmpty: $("#server-list-empty"),
     incognito: $("#incognito-toggle"),
     mudToggle: $("#mud-toggle"),
@@ -207,6 +210,59 @@
     return [...servers].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
   }
 
+  function filterServers() {
+    els.search.hidden = servers.length < 2;
+    if (els.search.hidden) els.search.value = "";
+    const term = els.search.value.trim().toLowerCase();
+    const visible = new Set(servers.filter((s) =>
+      [s.label, s.url, s.username, s.notes].some((v) => String(v || "").toLowerCase().includes(term))
+    ).map((s) => s.id));
+    els.noMatch.hidden = !servers.length || visible.size !== 0;
+    for (const row of els.serverListPanel.querySelectorAll("[data-server-id]")) {
+      row.hidden = !visible.has(row.dataset.serverId);
+    }
+    for (const move of els.serverList.querySelectorAll(".server-order")) move.hidden = servers.length < 2 || Boolean(term);
+  }
+
+  function statusLine(result) {
+    if (!result?.ok) return "Status unavailable. You can still try Connect.";
+    const parts = [result.worldActive === false ? "World inactive" : result.worldActive ? "World active" : "Reachable"];
+    if (result.version) parts.push("Foundry " + result.version);
+    if (result.system) parts.push(result.system);
+    if (result.active != null) parts.push(result.active + (result.total == null ? "" : "/" + result.total) + " online");
+    return parts.join(" · ");
+  }
+
+  async function checkServer(server, card) {
+    const check = card.querySelector('[data-action="check"]');
+    const status = card.querySelector(".server-status");
+    check.disabled = true;
+    status.hidden = false;
+    status.textContent = "Checking…";
+    status.classList.remove("ok");
+    try {
+      const result = await window.flc.servers.status(server.id);
+      status.textContent = statusLine(result);
+      status.classList.toggle("ok", Boolean(result?.ok && result.worldActive !== false));
+    } catch {
+      status.textContent = statusLine(null);
+    } finally {
+      check.disabled = false;
+    }
+  }
+
+  async function moveServer(id, direction) {
+    try {
+      servers = await window.flc.servers.move(id, direction);
+      renderServerList();
+      const row = els.serverList.querySelector('[data-server-id="' + CSS.escape(id) + '"]');
+      const button = row?.querySelector('[data-move="' + direction + '"]:enabled') || row?.querySelector('[data-move]:enabled');
+      button?.focus();
+    } catch {
+      showNotification("Could not change the server order.", "error");
+    }
+  }
+
   /** Compact rows (label + session username) shown while the panel is collapsed. */
   function renderServerCompactList() {
     const existing = els.serverListPanel.querySelector(".server-compact-list");
@@ -224,6 +280,7 @@
     for (const server of sorted) {
       const row = document.createElement("div");
       row.className = "server-compact";
+      row.dataset.serverId = server.id;
       row.setAttribute("role", "listitem");
       const user = (server.username || "").trim();
       row.innerHTML = `
@@ -248,27 +305,33 @@
     els.serverListEmpty.hidden = sorted.length > 0;
     renderServerCompactList();
 
-    for (const server of sorted) {
+    for (const [index, server] of sorted.entries()) {
       const card = document.createElement("article");
       card.className = "server-card";
       card.setAttribute("role", "listitem");
       card.dataset.serverId = server.id;
 
       const notesText = (server.notes || "").trim();
-      const notesClass = notesText ? "server-card-notes" : "server-card-notes empty";
-      const notesPreview = notesText || "No notes";
+      const user = (server.username || "").trim();
 
       card.innerHTML = `
         <div class="server-card-body">
           <h3 class="server-card-label">${escapeHtml(server.label)}</h3>
           <p class="server-card-url" title="${escapeHtml(server.url)}">${escapeHtml(displayHost(server.url))}</p>
-          <p class="${notesClass}">${escapeHtml(notesPreview)}</p>
+          ${user ? '<p class="server-user">' + escapeHtml(user) + (server.autoJoin === false ? ' · Manual login' : ' · Auto-login') + '</p>' : ''}
+          ${notesText ? '<p class="server-card-notes">' + escapeHtml(notesText) + '</p>' : ''}
+          <p role="status" class="server-status" hidden></p>
           <p class="server-cache-line" data-cache-for="${escapeHtml(server.id)}" hidden></p>
         </div>
         <div class="server-card-actions">
           <button type="button" class="btn btn-primary btn-sm" data-action="connect">Connect</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-action="check" title="Check Foundry status without signing in">Check</button>
           <button type="button" class="btn btn-secondary btn-sm" data-action="edit">Edit</button>
           <button type="button" class="btn btn-secondary btn-sm" data-action="clone" title="New server configuration pre-filled from this one">Clone</button>
+          <div class="server-order" ${sorted.length < 2 ? "hidden" : ""}>
+            <button type="button" class="btn btn-secondary btn-sm" data-move="-1" aria-label="Move ${escapeHtml(server.label)} up" title="Move up" ${index === 0 ? "disabled" : ""}>↑</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-move="1" aria-label="Move ${escapeHtml(server.label)} down" title="Move down" ${index === sorted.length - 1 ? "disabled" : ""}>↓</button>
+          </div>
           <button type="button" class="btn btn-ghost btn-sm" data-action="forget-layout" title="Forget this session's screen layout, prompt appearance and cached files. Login stays. Next connection uses the defaults and downloads fresh.">Forget layout</button>
           <button type="button" class="btn btn-danger btn-sm" data-action="delete">Delete</button>
         </div>
@@ -277,6 +340,10 @@
       card.querySelector('[data-action="connect"]').addEventListener("click", () =>
         handleConnect(server)
       );
+      card.querySelector('[data-action="check"]').addEventListener("click", () => checkServer(server, card));
+      for (const move of card.querySelectorAll("[data-move]")) {
+        move.addEventListener("click", () => moveServer(server.id, Number(move.dataset.move)));
+      }
       card.querySelector('[data-action="edit"]').addEventListener("click", () =>
         openServerConfig("edit", server.id)
       );
@@ -293,6 +360,7 @@
 
       els.serverList.appendChild(card);
     }
+    filterServers();
     applyCacheBadges();
     refreshCacheInfo();
   }
@@ -363,20 +431,10 @@
     }
 
     try {
-      await connect({
-        id: server.id,
-        url: server.url,
-        label: server.label,
-        incognito,
-        autoJoin: server.autoJoin !== false,
-        centerPrompts: server.centerPrompts !== false,
-        promptHighlight: server.promptHighlight !== false,
-        promptAutoRaise: server.promptAutoRaise !== false,
-        promptGlow: server.promptGlow,
-        promptGlowStrength: server.promptGlowStrength,
-        username: server.username || undefined,
-        password: server.password || undefined,
-      });
+      const result = await connect({ id: server.id, incognito });
+      if (result?.conflict) {
+        showNotification("This server is already open with a different address or privacy setting. Close its game window before connecting again.", "warn");
+      }
     } catch (err) {
       const msg = err && err.message ? err.message : String(err);
       showNotification(msg, "error");
@@ -406,29 +464,13 @@
   function applyWebglStatusToUi(status) {
     if (!status || !els.webglStatus) return;
 
-    const mode = status.mode === "software" ? "software" : "hardware";
-    els.webglStatus.classList.remove("mode-hardware", "mode-software");
-    els.webglStatus.classList.add(mode === "software" ? "mode-software" : "mode-hardware");
-
-    if (mode === "software") {
-      const reason = status.lastFallbackReason
-        ? ` — ${status.lastFallbackReason}`
-        : " (fallback)";
-      els.webglStatus.textContent = `WebGL: Software${reason}`;
-    } else {
-      els.webglStatus.textContent = "WebGL: Hardware";
-    }
-
-    if (els.webglOverride) {
-      if (mode === "software") {
-        els.webglOverride.value = "software";
-      } else {
-        const current = els.webglOverride.value;
-        if (current !== "software") {
-          els.webglOverride.value = current === "hardware" ? "hardware" : "auto";
-        }
-      }
-    }
+    const labels = { hardware: "Hardware", software: "Software", unavailable: "Unavailable", unknown: "Unknown" };
+    const badge = els.webglStatus;
+    badge.classList.toggle("mode-hardware", status.mode === "hardware");
+    badge.classList.toggle("mode-software", status.mode === "software" || status.mode === "unavailable");
+    badge.textContent = "WebGL: " + (labels[status.mode] || labels.unknown);
+    badge.title = [status.renderer, status.reason, status.lastFallbackReason].filter(Boolean).join(" · ") || badge.textContent;
+    els.webglOverride.value = status.preferSoftwareWebgl ? "software" : "auto";
   }
 
   window.__flcUpdateWebglStatus = function (status) {
@@ -463,19 +505,17 @@
       return;
     }
 
-    const preferSoftware = value === "software";
-    try {
-      await setSoftware(preferSoftware);
+    if (!window.confirm("Changing graphics mode restarts this copy of FLC. Restart now?")) {
       await refreshWebglStatusFromBackend();
-      if (value === "hardware" || value === "auto") {
-        showNotification("WebGL set to prefer hardware rendering", "info");
-      } else {
-        showNotification("WebGL set to software rendering", "info");
-      }
-    } catch (err) {
-      const msg = err && err.message ? err.message : String(err);
-      showNotification(msg, "error");
+      return;
     }
+    try {
+      const result = await setSoftware(value === "software");
+      if (result === false) showNotification("Close this copy’s game windows before changing graphics mode.", "warn");
+    } catch {
+      showNotification("Could not change graphics mode.", "error");
+    }
+    await refreshWebglStatusFromBackend();
   }
 
   function subscribeWebglFallback() {
@@ -486,6 +526,7 @@
       onFallback((info) => {
         const status = {
           mode: "software",
+          preferSoftwareWebgl: true,
           lastFallbackReason: info && (info.reason || info.message),
         };
         window.__flcUpdateWebglStatus(status);
@@ -616,6 +657,7 @@
     toggle.setAttribute("aria-expanded", collapsed[panel] ? "false" : "true");
     if (panel === "servers") {
       renderServerCompactList();
+      filterServers();
     } else {
       // Expanded header shows "Ready · model"; collapsed shows provider + light only.
       els.mudState.hidden = collapsed.mud;
@@ -726,6 +768,13 @@
       resetModelDropdown("Press Test Server first");
     }
     refreshMudSetupState();
+  }
+
+  function updateKeyHint() {
+    const url = els.aiBaseUrl.value.trim().replace(/\/+$/, "");
+    const saved = aiSettings?.hasKey && els.aiPreset.value === aiSettings.preset
+      && url === aiSettings.baseUrl.replace(/\/+$/, "");
+    els.aiApiKey.placeholder = saved ? "Key saved (leave blank to keep it)" : "Paste your key";
   }
 
   function readAiForm() {
@@ -839,6 +888,8 @@
     if (typeof getPrefs !== "function") return;
     try {
       const prefs = await getPrefs();
+      els.theme.value = prefs.theme;
+      document.documentElement.dataset.theme = prefs.theme;
       setPanelCollapsed("servers", Boolean(prefs && prefs.serversCollapsed), { persist: false });
       setPanelCollapsed("mud", Boolean(prefs && prefs.mudCollapsed), { persist: false });
       els.mudToggle.checked = Boolean(prefs && prefs.mudEnabled);
@@ -870,11 +921,14 @@
     }
     els.aiPreset.addEventListener("change", () => {
       applyPresetToForm(els.aiPreset.value);
+      els.aiApiKey.value = "";
+      updateKeyHint();
       resetModelDropdown("Press Test Server first");
       els.aiTestResult.textContent = "";
       setMudSetupError("");
     });
     els.aiBaseUrl.addEventListener("input", () => {
+      updateKeyHint();
       if (aiTestedOk) resetModelDropdown("URL changed — press Test Server");
     });
     els.aiApiKey.addEventListener("input", () => {
@@ -927,7 +981,8 @@
 
   const IMPORT_ERROR_TEXT = {
     invalid_json: "That file is not valid JSON.",
-    not_settings_file: "That file is not an FLC settings export.",
+    not_settings_file: "Choose a settings backup or a Foundry Lightweight Client server list.",
+    no_remote_servers: "No valid remote servers found. Local Node servers cannot be imported.",
     unsupported_format: "That settings file was made by a newer version of FLC.",
     read_failed: "Could not read that file.",
     apply_failed: "Import failed part-way; some settings may have been applied.",
@@ -1064,6 +1119,24 @@
 
   function bindUi() {
     bindMudUi();
+    els.theme.addEventListener("change", async () => {
+      const theme = els.theme.value;
+      document.documentElement.dataset.theme = theme;
+      try {
+        await window.flc.prefs.set({ theme });
+      } catch {
+        showNotification("Could not save theme.", "error");
+      }
+    });
+    els.search.addEventListener("input", filterServers);
+    document.addEventListener("keydown", (event) => {
+      if (!els.search.hidden && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
+        event.preventDefault();
+        els.search.focus();
+        els.search.select();
+      }
+    });
+    window.flc.onWebglStatus(applyWebglStatusToUi);
     els.settingsExportBtn.addEventListener("click", handleExportSettings);
     els.settingsImportBtn.addEventListener("click", handleImportSettings);
     els.checkUpdateBtn.addEventListener("click", onUpdateButtonClick);

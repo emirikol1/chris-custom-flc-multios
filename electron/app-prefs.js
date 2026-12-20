@@ -6,11 +6,13 @@ const DEFAULT_APP_PREFS = {
   serversCollapsed: false,
   mudCollapsed: false,
   loadingBannerEnabled: true,
+  theme: 'dark',
 };
 
-/** @typedef {{ mudEnabled: boolean, serversCollapsed: boolean, mudCollapsed: boolean, loadingBannerEnabled: boolean }} AppPrefs */
+/** @typedef {{ mudEnabled: boolean, serversCollapsed: boolean, mudCollapsed: boolean, loadingBannerEnabled: boolean, theme: string }} AppPrefs */
 
-const BOOL_KEYS = /** @type {(keyof AppPrefs)[]} */ (Object.keys(DEFAULT_APP_PREFS));
+const BOOL_KEYS = /** @type {(keyof AppPrefs)[]} */ (Object.keys(DEFAULT_APP_PREFS).filter((key) => key !== 'theme'));
+const THEMES = new Set(['dark', 'light', 'system', 'ember']);
 
 /**
  * Unknown keys (including a leftover diskCacheMb) are ignored.
@@ -29,6 +31,7 @@ function readAppPrefs(filePath) {
         out[key] = Boolean(parsed[key]);
       }
     }
+    if (THEMES.has(parsed?.theme)) out.theme = parsed.theme;
     return out;
   } catch {
     return { ...DEFAULT_APP_PREFS };
@@ -36,7 +39,7 @@ function readAppPrefs(filePath) {
 }
 
 /**
- * Writes only the boolean prefs. A leftover diskCacheMb in the file is not written back.
+ * Writes only supported preferences. A leftover diskCacheMb in the file is not written back.
  * @param {string} filePath
  * @param {Partial<AppPrefs>} patch
  * @returns {AppPrefs}
@@ -48,6 +51,7 @@ function writeAppPrefs(filePath, patch) {
       next[key] = Boolean(patch[key]);
     }
   }
+  if (THEMES.has(patch?.theme)) next.theme = patch.theme;
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   fs.writeFileSync(filePath, JSON.stringify(next, null, 2), 'utf8');
   return next;

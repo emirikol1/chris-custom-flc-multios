@@ -16,6 +16,7 @@ const DEFAULTS = {
   serversCollapsed: false,
   mudCollapsed: false,
   loadingBannerEnabled: true,
+  theme: 'dark',
 };
 
 afterEach(() => {
@@ -65,6 +66,13 @@ describe('app-prefs', () => {
     expect(readAppPrefs(p)).toEqual({ ...DEFAULTS, mudEnabled: true });
   });
 
+  it('retains the chosen theme across boolean updates and ignores unsupported themes in imported prefs', () => {
+    const p = tmpPrefsPath();
+    writeAppPrefs(p, { theme: 'light' });
+    writeAppPrefs(p, { mudEnabled: true, theme: 'unknown' });
+    expect(readAppPrefs(p)).toMatchObject({ theme: 'light', mudEnabled: true });
+  });
+
   it('tolerates a corrupt file', () => {
     const p = tmpPrefsPath();
     fs.mkdirSync(path.dirname(p), { recursive: true });
@@ -84,6 +92,7 @@ describe('app-prefs', () => {
       serversCollapsed: true,
       mudCollapsed: false,
       loadingBannerEnabled: true,
+      theme: 'dark',
     });
   });
 

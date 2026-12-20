@@ -11,6 +11,7 @@ import {
   readProviderConfig,
   testConnection,
   writeProviderConfig,
+  savedKeyForEndpoint,
 } from '../electron/ai-provider.js';
 
 const SECRET_KEY = 'sk-test-SECRET-9999';
@@ -134,6 +135,15 @@ describe('readProviderConfig / writeProviderConfig', () => {
     const cfg = readProviderConfig(filePath);
     expect(cfg.apiKey).toBe(SECRET_KEY);
     expect(cfg.model).toBe('m2');
+  });
+
+  it('does not forward an omitted key to another endpoint during a test or a save', () => {
+    const p = tempConfigFile();
+    writeProviderConfig(p, { preset: 'custom', baseUrl: 'https://example.test/api/', apiKey: SECRET_KEY });
+    expect(savedKeyForEndpoint(p, { preset: 'custom', baseUrl: 'https://example.test/api' })).toBe(SECRET_KEY);
+    const replacement = { preset: 'custom', baseUrl: 'https://other.test/api' };
+    expect(savedKeyForEndpoint(p, replacement)).toBe('');
+    expect(writeProviderConfig(p, replacement).apiKey).toBe('');
   });
 
   it('clears the apiKey when cfg.apiKey is an empty string', () => {

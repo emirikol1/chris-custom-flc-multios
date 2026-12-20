@@ -1,4 +1,5 @@
 'use strict';
+const { joinPageUrl } = require('./server-url');
 
 /**
  * Fetch the list of user names offered on a Foundry VTT server's join page.
@@ -52,33 +53,6 @@ function parseJoinPageUsers(html) {
     }
   }
   return names;
-}
-
-/**
- * @param {string} serverUrl
- * @returns {string}
- */
-function joinPageUrl(serverUrl) {
-  let raw = String(serverUrl || '').trim();
-  if (!raw) {
-    throw Object.assign(new Error('URL is required'), { code: 'invalid_url' });
-  }
-  const hasScheme = /^[a-z][a-z0-9+.-]*:/i.test(raw);
-  if (hasScheme && !/^https?:\/\//i.test(raw)) {
-    throw Object.assign(new Error('URL must be http or https'), { code: 'invalid_url' });
-  }
-  if (!hasScheme) {
-    raw = `https://${raw}`;
-  }
-  const u = new URL(raw);
-  if (u.protocol !== 'http:' && u.protocol !== 'https:') {
-    throw Object.assign(new Error('URL must be http or https'), { code: 'invalid_url' });
-  }
-  u.search = '';
-  u.hash = '';
-  const base = u.pathname.replace(/\/+$/, '');
-  u.pathname = /\/join$/.test(base) ? base : `${base}/join`;
-  return u.toString();
 }
 
 /**

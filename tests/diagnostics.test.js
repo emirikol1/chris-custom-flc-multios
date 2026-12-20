@@ -35,14 +35,19 @@ describe('diagnostics helpers', () => {
     );
   });
 
+  it('reports zero copied bytes on a rejected clipboard write', async () => {
+    const clipboard = { writeText: async () => { throw new Error('Clipboard busy'); } };
+    expect(await copyDiagnosticsText({ clipboard }, 'report')).toEqual({ ok: false, bytes: 0 });
+  });
+
   it('copies text and saves without returning a path', async () => {
     let copied = '';
-    const copy = copyDiagnosticsText({
-      clipboard: { writeText: (text) => { copied = text; } },
+    const copy = await copyDiagnosticsText({
+      clipboard: { writeText: async (text) => { copied = text; } },
     }, 'hello');
     expect(copy).toEqual({ ok: true, bytes: Buffer.byteLength('hello') });
     expect(copied).toBe('hello');
-    expect(copyDiagnosticsText({}, 'x')).toEqual({ ok: false, bytes: 0 });
+    expect(await copyDiagnosticsText({}, 'x')).toEqual({ ok: false, bytes: 0 });
 
     const canceled = await saveDiagnosticsText({
       dialog: { showSaveDialog: async () => ({ canceled: true }) },

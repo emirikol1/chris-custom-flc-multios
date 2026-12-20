@@ -40,11 +40,47 @@ function createNarratorService(opts) {
   const credsLoader = opts.credsLoader || loadProvider;
   const clientFactory = opts.clientFactory || createAiClient;
   const now = opts.now || (() => new Date().toISOString());
-  const postToFoundry =
-    opts.postToFoundry ||
-    (async () => {
-      /* local-only by default */
-    });
+  const liveGameFrames = opts.liveGameFrames || (() => []);
+  const changedGame = 'The game changed before MUD could post. Check the game and try again.';
+
+  // WebFrameMain wrappers can differ for the same frame. Capture the identity
+  // before queuing or asking the model, then check it again just before sending.
+  function capturePostTarget(senderFrame) {
+    const frames = liveGameFrames();
+    if (!frames.length) return { message: 'Join a game before posting to Foundry chat.' };
+    if (frames.length > 1) {
+      return { message: 'MUD cannot post with multiple game windows open. Keep only the intended game open.' };
+    }
+    const [frame] = frames;
+    if (!frame) return { message: 'Finish joining the saved game before posting to Foundry chat.' };
+    const { processId, frameToken, url } = frame;
+    if (senderFrame !== undefined && (!senderFrame || senderFrame.isDestroyed?.() || senderFrame.detached
+      || senderFrame.processId !== processId || senderFrame.frameToken !== frameToken)) {
+      return { message: changedGame };
+    }
+    return { frame, processId, frameToken, url };
+  }
+
+  async function postPublic(body, settings, target) {
+    if (target.message) return { ok: false, posted: false, message: target.message };
+    const current = capturePostTarget();
+    if (current.message) return { ok: false, posted: false, message: current.message };
+    if (current.processId !== target.processId || current.frameToken !== target.frameToken || current.url !== target.url) {
+      return { ok: false, posted: false, message: changedGame };
+    }
+    const cleaned = stripForPublicChat(body);
+    if (!cleaned) return { ok: false, posted: false, message: 'Nothing to post.' };
+    try {
+      const result = await opts.postToFoundry(buildFoundryPostPayload(cleaned, settings), current.frame);
+      if (result?.ok === true) return { ok: true, posted: true };
+      if (result?.reason === 'no-chat') {
+        return { ok: false, posted: false, message: 'Foundry chat is not ready. Wait for the game to load.' };
+      }
+    } catch {
+      // The document may have disappeared while Foundry was accepting the message.
+    }
+    return { ok: false, posted: false, message: 'Could not confirm the post. Check Foundry chat before retrying.' };
+  }
 
   function recentCaptured(limit) {
     return loadSession(rootDir, 'commentary')
@@ -58,8 +94,11 @@ function createNarratorService(opts) {
     if (!creds.ok) {
       return { ok: false, code: creds.code, message: creds.message, channel };
     }
-    const system = `${readPrompt(rootDir, channel).trim()}\n\n${formatRomDamageLadder()}\n\n${formatScoreboard(loadScoreboard(rootDir))}`;
-    const history = loadSession(rootDir, channel).messages.map((m) => ({
+    // The local transcript and scores can include whispers and other tables.
+    // Automatic public narration gets only the current event.
+    const scores = opts?.publicEvent ? '' : formatScoreboard(loadScoreboard(rootDir));
+    const system = `${readPrompt(rootDir, channel).trim()}\n\n${formatRomDamageLadder()}\n\n${scores}`;
+    const history = opts?.publicEvent ? [] : loadSession(rootDir, channel).messages.map((m) => ({
       role: m.role,
       content: m.content,
     }));
@@ -146,7 +185,7 @@ function createNarratorService(opts) {
     return '';
   }
 
-  async function handleFoundryLine(raw) {
+  async function handleFoundryLine(raw, target) {
     const sanitized = sanitizeChatLine(raw);
     if (!sanitized) {
       return { ok: true, skipped: isNarratorEcho(raw && raw.text) ? 'echo' : 'empty' };
@@ -163,9 +202,10 @@ function createNarratorService(opts) {
       };
     }
     const userContent = `Foundry ${sanitized.kind} [${sanitized.speaker}]: ${sanitized.text}${romVerbHint(sanitized)}`;
+    const canPost = target && sanitized.kind !== 'whisper' && loadSettings(rootDir).postToFoundry;
     let result;
     try {
-      result = await chatChannel('commentary', userContent);
+      result = await chatChannel('commentary', userContent, { publicEvent: Boolean(canPost && target.frame) });
     } catch {
       return {
         ok: false,
@@ -182,16 +222,15 @@ function createNarratorService(opts) {
     if (isSilenceMud(result.text)) {
       return { ok: true, skipped: 'silence', captured: true, channel: 'commentary' };
     }
-    const settings = loadSettings(rootDir);
-    if (settings.postToFoundry) {
-      await postToFoundry(buildFoundryPostPayload(result.text, settings));
-    }
+    const settings = canPost && loadSettings(rootDir);
+    const post = settings?.postToFoundry ? await postPublic(result.text, settings, target) : null;
     return {
       ok: true,
       captured: true,
       channel: 'commentary',
       mudText: result.text,
       model: result.model,
+      ...(post && { posted: post.posted, postError: post.message }),
     };
   }
 
@@ -250,29 +289,24 @@ function createNarratorService(opts) {
       return { ok: true, channel: 'discussion', reset: true, text };
     }
 
-    async function postPublic(body) {
-      const cleaned = stripForPublicChat(body);
-      if (!cleaned) {
-        return { ok: false, posted: false, message: 'Nothing to post' };
-      }
-      const posted = await postToFoundry(buildFoundryPostPayload(cleaned, loadSettings(rootDir)));
-      const ok = !posted || posted.ok !== false;
-      return { ok, posted: Boolean(ok) };
+    const sendOnly = isSendOnlyCommand(question);
+    const target = sendOnly || wantsFoundryPost(question) ? capturePostTarget() : null;
+    if (target?.message) {
+      return { ok: false, posted: false, channel: 'discussion', message: target.message };
     }
 
-    if (isSendOnlyCommand(question) || (wantsFoundryPost(question) && isSendOnlyCommand(question))) {
+    if (sendOnly) {
       const last = loadSession(rootDir, 'discussion')
         .messages.filter((m) => m.role === 'assistant')
         .slice(-1)[0];
       if (!last || !last.content) {
         return { ok: false, code: 'empty', message: 'Nothing to send yet', channel: 'discussion' };
       }
-      const posted = await postPublic(last.content);
+      const posted = await postPublic(last.content, loadSettings(rootDir), target);
       return {
-        ok: posted.ok,
+        ...posted,
         channel: 'discussion',
-        posted: posted.posted,
-        text: posted.ok ? 'Posted to Foundry chat.' : 'Foundry chat post failed.',
+        text: posted.ok ? 'Posted to Foundry chat.' : undefined,
       };
     }
 
@@ -285,12 +319,12 @@ function createNarratorService(opts) {
     if (!result.ok) {
       return result;
     }
-    if (wantsFoundryPost(question)) {
-      const posted = await postPublic(result.text);
+    if (target) {
+      const posted = await postPublic(result.text, loadSettings(rootDir), target);
       const cleaned = stripForPublicChat(result.text);
       return {
         ...result,
-        posted: posted.posted,
+        ...posted,
         text: posted.posted ? cleaned : result.text,
       };
     }
@@ -310,6 +344,7 @@ function createNarratorService(opts) {
   }
 
   return {
+    capturePostTarget,
     getSettings,
     handleFoundryLine,
     handleHistoryRecap,

@@ -312,6 +312,20 @@ describe('createAdminContactHandlers', () => {
     expect(logs.some((line) => line.includes('[admin-contact] mailto'))).toBe(true);
   });
 
+  it('keeps the mail draft closed after a rejected clipboard write', async () => {
+    let opened = false;
+    const logs = [];
+    const handlers = createAdminContactHandlers({
+      loadServers: () => [{ id: 'srv-1', adminEmail: 'admin@example.com' }],
+      clipboard: { writeText: async () => { throw new Error('Failed to copy private content'); } },
+      openExternal: async () => { opened = true; },
+      logWarn: quietLog(logs),
+    });
+    expect(await handlers.emailAdmin('srv-1')).toEqual({ ok: false, reason: 'clipboard-failed' });
+    expect(opened).toBe(false);
+    expect(logs.join(' ')).not.toContain('private content');
+  });
+
   it('does not open mail or copy when no address is known', async () => {
     const filePath = tempFile();
     saveServers(filePath, [{ id: 'srv-1', label: 'Campaign', url: 'https://example.com/', order: 0 }]);

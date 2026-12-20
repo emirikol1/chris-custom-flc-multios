@@ -2,10 +2,12 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { BrowserWindow, Menu, session, app, ipcMain, screen, dialog, net, shell, clipboard } = require('electron');
+const { normalizeUrl } = require('./server-url');
 const { readGpuPrefs, writeGpuPrefs } = require('./gpu-prefs');
 const { logDebug, logInfo, logWarn, logError, setLogLevel, getLogLevel, MAIN_LOG_PATH } = require('./logger');
 const { shortServerHash } = require('./log-ids');
 const { classifyWebglReason } = require('./webgl-reason');
+const { probeWebgl } = require('./webgl-probe');
 const { buildAutologinScript, buildLogoutIntentScript, isGamePageUrl, isJoinPageUrl } = require('./foundry-autologin');
 const { buildTelemetryScript, buildLoadingDetailsScript, buildReferenceLookupScript } = require('./foundry-telemetry');
 const { createBadUrlStore, shouldRecordFailure, formatBadUrlsText, failurePathname } = require('./bad-urls');
@@ -127,6 +129,7 @@ const hubIdByContents = new WeakMap();
 const labelByWin = new WeakMap();
 /** @type {WeakMap<import('electron').BrowserWindow, boolean>} */
 const incognitoByWin = new WeakMap();
+const startUrlByWin = new WeakMap();
 /** @type {WeakMap<import('electron').BrowserWindow, string>} */
 const layoutKeyByWin = new WeakMap();
 /** @type {WeakMap<import('electron').BrowserWindow, string>} */
@@ -333,38 +336,6 @@ const deps = {
 
 const GAME_PRELOAD = path.join(__dirname, 'preload-game.js');
 
-// Heuristic probe: validates WebGL context creation, not render output (e.g. black canvas).
-const WEBGL_PROBE_SCRIPT = `(function() {
-  try {
-    var canvas = document.createElement('canvas');
-    var gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
-    if (!gl) {
-      return { ok: false, reason: 'WebGL context creation failed' };
-    }
-    if (gl.isContextLost && gl.isContextLost()) {
-      return { ok: false, reason: 'WebGL context is lost' };
-    }
-    if (gl.getError && gl.getError() !== gl.NO_ERROR) {
-      return { ok: false, reason: 'WebGL reported an error after context creation' };
-    }
-    return { ok: true, reason: null };
-  } catch (e) {
-    return { ok: false, reason: (e && e.message) ? e.message : 'WebGL probe failed' };
-  }
-})()`;
-
-/**
- * @param {string} url
- * @returns {string}
- */
-function normalizeGameUrl(url) {
-  const trimmed = String(url).trim();
-  if (!/^https?:\/\//i.test(trimmed)) {
-    return `https://${trimmed}`;
-  }
-  return trimmed;
-}
-
 /**
  * @param {string} [label]
  * @returns {string}
@@ -420,7 +391,7 @@ function handleProbeFailure(gameWin, reason, gpuPrefsPath) {
       gameWin.close();
     }
     app.relaunch();
-    app.exit(0);
+    app.quit();
   }, 400);
 }
 
@@ -468,7 +439,8 @@ async function maybeAutologin(win, creds) {
   } catch {
     return false;
   }
-  if (!isJoinPageUrl(currentUrl)) {
+  // Never send saved credentials to a login page on another origin after a redirect.
+  if (!isJoinPageUrl(currentUrl) || new URL(currentUrl).origin !== new URL(startUrlByWin.get(win)).origin) {
     return false;
   }
   if (autologinPausedByWebContents.get(win.webContents) === true) {
@@ -1852,7 +1824,7 @@ function savedCrashReports() {
   }
 }
 
-function bindCrashHandlers(win, hubId) {
+function bindCrashHandlers(win, hubId, startUrl) {
   win.webContents.on('render-process-gone', (_event, details) => {
     const reason = details && typeof details.reason === 'string' ? details.reason : 'unknown';
     const exitCode = details && details.exitCode;
@@ -1892,11 +1864,32 @@ function bindCrashHandlers(win, hubId) {
     logInfo('[game-window] responsive');
   });
 
-  win.webContents.on('did-fail-load', (_event, errorCode, errorDescription, _validatedURL, isMainFrame) => {
-    if (!isMainFrame) return;
+  let failurePromptOpen = false;
+  let navigation = 0;
+  win.webContents.on('did-start-navigation', (details) => {
+    if (details.isMainFrame && !details.isSameDocument) navigation += 1;
+  });
+  win.webContents.on('did-fail-load', async (_event, errorCode, errorDescription, _validatedURL, isMainFrame) => {
+    // ERR_ABORTED includes normal redirects, downloads and replacement navigations.
+    if (!isMainFrame || errorCode === -3 || win.isDestroyed() || failurePromptOpen) return;
     const description = typeof errorDescription === 'string' && errorDescription ? errorDescription : 'ERR_FAILED';
     if (deps.hub && hubId) deps.hub.netError(hubId, description);
     logWarn('[game-window] load failed', { code: errorCode });
+    const failedNavigation = navigation;
+    failurePromptOpen = true;
+    try {
+      const choice = await dialog.showMessageBox(win, {
+        type: 'warning', title: 'Connection failed', message: 'Could not load the game.',
+        detail: 'Check the server address and your connection. Retry opens the saved address.\n' +
+          (/^ERR_[A-Z0-9_]+$/.test(description) ? description : 'Network error'),
+        buttons: ['Retry', 'Close game'], defaultId: 0, cancelId: 1, noLink: true,
+      });
+      if (win.isDestroyed() || failedNavigation !== navigation) return;
+      if (choice.response === 0) loadGame(win, startUrl);
+      else win.close();
+    } finally {
+      failurePromptOpen = false;
+    }
   });
 }
 
@@ -2063,6 +2056,9 @@ async function assembleStats(win, opts) {
   let system = null;
   if (systemInfo && typeof systemInfo === 'object') {
     system = Object.assign({}, systemInfo);
+    // The cached system record only knows the startup preference.
+    system.webglMode = base.snapshot.client.webglMode;
+    system.webglFallbackReason = base.snapshot.client.webglFallbackReason;
     if (appMetrics) system.appMetrics = appMetrics;
   }
   return Object.assign({}, base, {
@@ -2286,7 +2282,7 @@ async function handleStatsCopyReport(serverId, opts) {
     });
     const crashes = savedCrashReports();
     const text = crashes ? `${report}\n\n--- crash reports ---\n${crashes}` : report;
-    return copyDiagnosticsText({ clipboard }, text);
+    return await copyDiagnosticsText({ clipboard }, text);
   } catch (err) {
     logWarn('[game-window] copy report failed', { error: err && err.name ? err.name : 'Error' });
     return { ok: false, bytes: 0 };
@@ -2453,7 +2449,7 @@ async function handleStatsCopyBadUrls(serverId) {
       entries: data && data.entries,
       dropped: data && data.dropped,
     });
-    clipboard.writeText(text);
+    await clipboard.writeText(text);
     const count = data && typeof data.count === 'number' && Number.isFinite(data.count) ? data.count : 0;
     return { ok: true, count };
   } catch (err) {
@@ -2489,6 +2485,7 @@ function noteCertificateError(webContents, error) {
  */
 function openGameWindow(payload, gpuPrefsPath) {
   const { id, url, label, incognito } = payload;
+  const loadUrl = normalizeUrl(url);
   const creds = {
     autoJoin: payload.autoJoin !== false,
     username: payload.username,
@@ -2498,13 +2495,16 @@ function openGameWindow(payload, gpuPrefsPath) {
   if (id && gameWindowsById.has(id)) {
     const existing = gameWindowsById.get(id);
     if (existing && !existing.isDestroyed()) {
+      if (incognitoByWin.get(existing) !== Boolean(incognito) || startUrlByWin.get(existing) !== loadUrl) {
+        return Promise.resolve({ conflict: true });
+      }
+      if (existing.isMinimized()) existing.restore();
       existing.focus();
       return Promise.resolve();
     }
     gameWindowsById.delete(id);
   }
 
-  const loadUrl = normalizeGameUrl(url);
   logInfo('connecting', { server: shortServerHash(id), incognito: Boolean(incognito) });
 
   const partition = incognito
@@ -2562,6 +2562,7 @@ function openGameWindow(payload, gpuPrefsPath) {
   hubIdByContents.set(win.webContents, hubId);
   labelByWin.set(win, windowTitle);
   incognitoByWin.set(win, Boolean(incognito));
+  startUrlByWin.set(win, loadUrl);
   layoutKeyByWin.set(win, layoutKey);
   pageTitleByWin.set(win, windowTitle);
   autologinContextByWebContents.set(win.webContents, {
@@ -2574,7 +2575,7 @@ function openGameWindow(payload, gpuPrefsPath) {
     deps.hub.mark(hubId, 'connect');
     bindSessionNet(gameSession, hubId, win);
   }
-  bindCrashHandlers(win, hubId);
+  bindCrashHandlers(win, hubId, loadUrl);
 
   const ctx = createLayoutCtx(layoutKey);
   ctx.homeBounds = Number.isFinite(bounds.x) && Number.isFinite(bounds.y)
@@ -2676,26 +2677,21 @@ function openGameWindow(payload, gpuPrefsPath) {
   const prefsAtOpen = readGpuPrefs(gpuPrefsPath);
 
   win.webContents.on('did-finish-load', async () => {
-    let result;
-    try {
-      result = await win.webContents.executeJavaScript(WEBGL_PROBE_SCRIPT);
-    } catch (err) {
-      logWarn('[game-window] WebGL probe execution failed', {
-        name: err && err.name ? err.name : 'Error',
-      });
-      result = { ok: false, reason: err && err.message ? err.message : 'WebGL probe failed' };
-    }
+    const loadSeq = ctx.loadSeq;
+    const result = await probeWebgl(win.webContents, prefsAtOpen);
+    if (win.isDestroyed() || loadSeq !== ctx.loadSeq) return;
+    notifyJoin('webgl:status', result);
 
     if (deps.hub && hubId && typeof deps.hub.setClient === 'function') {
       deps.hub.setClient(hubId, {
-        webglMode: prefsAtOpen.preferSoftwareWebgl ? 'software' : 'hardware',
+        webglMode: result.mode,
         webglFallbackReason: prefsAtOpen.lastFallbackReason
           ? (classifyWebglReason(prefsAtOpen.lastFallbackReason) || null)
           : null,
       });
     }
 
-    if (result && result.ok === false && !prefsAtOpen.preferSoftwareWebgl) {
+    if (result.mode === 'unavailable' && !prefsAtOpen.preferSoftwareWebgl) {
       handleProbeFailure(win, result.reason, gpuPrefsPath);
       return;
     }
@@ -2813,25 +2809,34 @@ function openGameWindow(payload, gpuPrefsPath) {
     }
   });
 
-  win.loadURL(loadUrl);
+  loadGame(win, loadUrl);
   return Promise.resolve();
 }
 
+function loadGame(win, url) {
+  // did-fail-load handles navigation errors, including the initial connection.
+  win.loadURL(url).catch(() => {});
+}
+
 /**
- * Runs a script in every live game window (used by the Mud "post to Foundry" option).
- * @param {string} source JS source to execute
+ * One entry for every live game window. Even a window still joining counts
+ * towards ambiguity, but only a game on the saved origin can receive posts.
+ * @returns {(import('electron').WebFrameMain | null)[]}
  */
-async function runInLiveGameWindows(source) {
+function liveGameFrames() {
+  const frames = [];
   for (const win of liveGameWindows) {
-    if (!win || win.isDestroyed()) {
-      continue;
-    }
+    if (!win || win.isDestroyed()) continue;
     try {
-      await win.webContents.executeJavaScript(source);
+      const frame = win.webContents.mainFrame;
+      const ready = !win.webContents.isLoadingMainFrame() && !frame.isDestroyed() && !frame.detached
+        && isGamePageUrl(frame.url) && frame.origin === new URL(startUrlByWin.get(win)).origin;
+      frames.push(ready ? frame : null);
     } catch {
-      logWarn('[game-window] script run in game window failed');
+      frames.push(null);
     }
   }
+  return frames;
 }
 
 /**
@@ -2885,7 +2890,11 @@ function promptNeedsRaise(win) {
 function registerGameIpc(gpuPrefsPath, integration) {
   Object.assign(deps, integration || {});
 
-  ipcMain.handle('game:connect', (_event, payload) => openGameWindow(payload, gpuPrefsPath));
+  ipcMain.handle('game:connect', (_event, payload) => {
+    const server = deps.getServer(payload.id);
+    if (!server) throw new Error('Server no longer exists.');
+    return openGameWindow({ ...server, incognito: payload.incognito === true }, gpuPrefsPath);
+  });
 
   ipcMain.handle('game:cache-info', (event, serverId) => getCacheInfo(gameWindowForCacheIpc(event, serverId)));
 
@@ -2983,17 +2992,14 @@ function registerGameIpc(gpuPrefsPath, integration) {
     if (requestUserAttention(found.surface)) logInfo('[game-window] user attention');
   });
 
-  ipcMain.handle('game:get-webgl-status', () => {
-    const prefs = readGpuPrefs(gpuPrefsPath);
-    return {
-      mode: prefs.preferSoftwareWebgl ? 'software' : 'hardware',
-      lastFallbackReason: prefs.lastFallbackReason || undefined,
-    };
-  });
+  ipcMain.handle('game:get-webgl-status', (event) =>
+    probeWebgl(event.sender, readGpuPrefs(gpuPrefsPath)));
 
   ipcMain.handle('game:set-software-webgl', (_event, preferSoftware) => {
     const prefer = !!preferSoftware;
     const current = readGpuPrefs(gpuPrefsPath);
+    if (prefer === current.preferSoftwareWebgl) return true;
+    if (hasLiveGameWindows()) return false;
     writeGpuPrefs(gpuPrefsPath, {
       preferSoftwareWebgl: prefer,
       lastFallbackReason: prefer ? current.lastFallbackReason : null,
@@ -3001,7 +3007,7 @@ function registerGameIpc(gpuPrefsPath, integration) {
     });
     logInfo(`[main] Relaunching with preferSoftwareWebgl=${prefer}`);
     app.relaunch();
-    app.exit(0);
+    app.quit();
   });
 }
 
@@ -3058,7 +3064,7 @@ module.exports = {
   forgetSessionLayout,
   sessionLayoutKey,
   injectCaptureIntoLiveWindows,
-  runInLiveGameWindows,
+  liveGameFrames,
   hasLiveGameWindows,
   getAutologinContext,
   fullRefresh,

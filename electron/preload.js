@@ -17,6 +17,8 @@ function subscribe(channel) {
 contextBridge.exposeInMainWorld('flc', {
   servers: {
     list: () => ipcRenderer.invoke('servers:list'),
+    status: (id) => ipcRenderer.invoke('servers:status', id),
+    move: (id, direction) => ipcRenderer.invoke('servers:move', id, direction),
     add: (data) => ipcRenderer.invoke('servers:add', data),
     update: (id, patch) => ipcRenderer.invoke('servers:update', id, patch),
     delete: (id) => ipcRenderer.invoke('servers:delete', id),
@@ -66,6 +68,7 @@ contextBridge.exposeInMainWorld('flc', {
     testConnection: (cfg) => ipcRenderer.invoke('ai:test-connection', cfg),
     openSignup: (presetId) => ipcRenderer.invoke('ai:open-signup', presetId),
   },
+  onWebglStatus: subscribe('webgl:status'),
   onWebglFallback: subscribe('webgl:fallback'),
   onAutologinStatus: subscribe('autologin:status'),
   onOpenMudSetup: subscribe('mud:open-setup'),

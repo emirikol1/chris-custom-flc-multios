@@ -18,6 +18,7 @@
     getUsersBtn: $("#get-users-btn"),
     getUsersResult: $("#get-users-result"),
     password: $("#server-password"),
+    passwordCopy: $("#password-copy-btn"),
     passwordToggle: $("#password-toggle-btn"),
     autoJoin: $("#server-autojoin"),
     notifications: $("#notifications"),
@@ -27,6 +28,13 @@
   let mode = "add";
   let sourceServer = {};
   let submitting = false;
+  let userRequest = 0;
+  function resetUserRequest() {
+    userRequest += 1;
+    els.getUsersBtn.disabled = false;
+    els.getUsersBtn.textContent = "Get Users";
+    setGetUsersResult("");
+  }
 
   function showNotification(message, level = "info") {
     const toast = document.createElement("div");
@@ -113,24 +121,27 @@
       els.url.focus();
       return;
     }
-    const previous = readUsername();
+    const request = ++userRequest;
     els.getUsersBtn.disabled = true;
     els.getUsersBtn.textContent = "Fetching…";
     setGetUsersResult("");
     try {
       // Edit mode reuses that server's session cookies; add/clone use a fresh one.
       const result = await getUsers(url, mode === "edit" ? els.editId.value || undefined : undefined);
+      if (request !== userRequest) return;
       if (result && result.ok) {
-        setUsernameOptions(result.users, previous && result.users.includes(previous) ? previous : "");
+        setUsernameOptions(result.users, readUsername());
         setGetUsersResult(`${result.users.length} user${result.users.length === 1 ? "" : "s"} found`, "ok");
       } else {
         setGetUsersResult(GET_USERS_ERROR_TEXT[result && result.error] || GET_USERS_ERROR_TEXT.http_error, "bad");
       }
     } catch {
-      setGetUsersResult(GET_USERS_ERROR_TEXT.http_error, "bad");
+      if (request === userRequest) setGetUsersResult(GET_USERS_ERROR_TEXT.http_error, "bad");
     } finally {
-      els.getUsersBtn.disabled = false;
-      els.getUsersBtn.textContent = "Get Users";
+      if (request === userRequest) {
+        els.getUsersBtn.disabled = false;
+        els.getUsersBtn.textContent = "Get Users";
+      }
     }
   }
 
@@ -143,7 +154,7 @@
     sourceServer = server;
     els.serverForm.reset();
     setFormError("");
-    setGetUsersResult("");
+    resetUserRequest();
     resetPasswordVisibility();
 
     els.editId.value = mode === "edit" ? server.id || "" : "";
@@ -152,6 +163,7 @@
     els.notes.value = server.notes || "";
     setUsernameOptions([], server.username || "");
     els.password.value = server.password || "";
+    els.passwordCopy.disabled = !els.password.value;
     els.autoJoin.checked = server.autoJoin !== false;
 
     const titles = {
@@ -231,6 +243,13 @@
       if (manual) els.usernameManual.focus();
     });
     els.formCancelBtn.addEventListener("click", () => window.flc?.serverConfig?.close());
+    els.url.addEventListener("input", resetUserRequest);
+    els.password.addEventListener("input", () => { els.passwordCopy.disabled = !els.password.value; });
+    els.passwordCopy.addEventListener("click", async () => {
+      if (!els.password.value) return;
+      const copied = await window.flc.copyText(els.password.value).catch(() => false);
+      showNotification(copied ? "Password copied to clipboard." : "Could not copy password.", copied ? "info" : "warn");
+    });
     els.passwordToggle.addEventListener("click", () => {
       const showing = els.password.type === "text";
       els.password.type = showing ? "password" : "text";
@@ -248,6 +267,9 @@
 
   async function init() {
     bindUi();
+    window.flc.prefs.get().then((prefs) => {
+      document.documentElement.dataset.theme = prefs.theme;
+    }).catch(() => {});
     try {
       const ctx = await window.flc?.serverConfig?.getContext();
       applyContext(ctx || { mode: "add", server: null });

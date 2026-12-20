@@ -28,11 +28,15 @@ When the app is open, **[add your game](#first-run)**.
 ### Server list & connection
 
 - **Add Server** opens a separate server-configuration window (label, URL, notes, user, password, auto-login); **Edit**, **Clone** (pre-filled copy), and **Delete** per server keep the main panel uncluttered
+- **Check** asks the selected server for its public Foundry status, including the active world, version, system and connected player count when available. It sends no saved login or session cookies. Some hosts hide this endpoint. You can still use Connect.
+- With two or more servers, press **Ctrl+F** or **Cmd+F** to search labels, addresses, usernames and notes, including in compact view. Clear the search to move a profile up or down with the arrow buttons.
+- **Copy** beside the password copies it to the system clipboard while keeping the field masked.
 - One-click **Connect** opens a dedicated game window per server
 - **Get Users** fetches the user list from the server's join page so you pick your Foundry user from a dropdown (or type a name)
 - **Login automatically** (on by default per server): selects your user on the Foundry join screen, fills the password if one is saved, and presses Join. Password is optional — users without one log straight in
 - **Incognito** mode: connect in a private, non-persistent browser session
-- Re-opening a server focuses the existing game window instead of spawning duplicates
+- Re-opening a server restores its existing game window. Close that window first to switch the same profile to a different address or privacy mode. A failed connection offers **Retry** or **Close game**.
+- Automatic login waits for the user list and stops if you begin entering your own details. It only runs on the saved server's origin. If your server redirects to a different host, protocol or port, save the final address to enable auto-login.
 - **Popout windows** work: Foundry popouts (`window.open`, PopOut! module) open as real child windows sharing the game session
 - **Your servers** panel collapses to a compact list (server + session username + Connect)
 - **Screen state per session:** when you leave a server (close, disconnect, reload, or quit) the app records which Foundry windows and PopOut! popouts were open, with their size and position; the next time you connect to that server it reopens them and closes anything that wasn't part of the layout. Windows whose document no longer exists are skipped (and forgotten) without affecting the rest. Nothing is restored if your desktop/monitor layout changed since
@@ -45,7 +49,8 @@ When the app is open, **[add your game](#first-run)**.
 ### Rendering & compatibility
 
 - Chromium-based game view (same engine family as Chrome)
-- **WebGL** status indicator with **Auto / Force hardware / Force software** override
+- **Dark**, **Light**, **Ember** and **System** themes for Join and server configuration. Reopen any existing configuration window to see the new theme.
+- **WebGL** estimates hardware or software rendering from a real browser context. Hover over the badge for renderer details. **Auto** lets Chromium choose hardware when available. **Force software** requests SwiftShader. Close game windows before restarting this copy to change modes.
 - Automatic fallback to software WebGL (SwiftShader) when hardware rendering fails, with app relaunch to apply
 
 ### FLC MUD (AI play-by-play)
@@ -54,7 +59,7 @@ When the app is open, **[add your game](#first-run)**.
 - Optional **Mud** window that narrates Foundry chat as 1990s ROM/Diku-style MUD text
 - Captures Foundry chat, rolls, emotes, whispers, and token movement from the game window
 - **Table companion** panel: ask questions about the live log or narration
-- Optional **Post MUD to Foundry chat** (off by default)
+- Optional **Post MUD to Foundry chat** (off by default). Posting requires exactly one game window on the saved server's game page. Automatic public narration uses the current event only. Whispers, blind rolls and historical messages never trigger a post. The local narrator window, conversation and scoreboard are still shared across games.
 - **Speak as** OOC, selected token (IC), or a custom alias (when Foundry allows)
 - Running **combat scoreboard** (damage dealt/taken, heals, crits, natural 1s) with `/reset`
 - ROM color codes and damage-verb ladder rendered in the MUD log; copy preserves ANSI codes
@@ -74,10 +79,11 @@ When the app is open, **[add your game](#first-run)**.
 ### Other
 
 - Remembers size and position of every app window. The join window and server-configuration window are global; the game window, its popouts, and the MUD window are remembered **per saved server**, so every session can have its own layout (off-screen positions are ignored)
-- **Import / Export** (header buttons): one JSON file with servers (including usernames/passwords), Mud Setup (including API key), Mud options, preferences, and window layouts. Import merges servers by id or URL. The file is written owner-only; keep it private
+- **Import / Export** (header buttons): one JSON file with servers (including usernames/passwords), Mud Setup (including API key), Mud options, preferences, and window layouts. A custom backup matches profiles by ID first, then by address and account details. Separate profiles sharing an address retain their own window layouts. The file is written owner-only; keep it private
+- **Import** also reads `flc-servers.json` from the original FLC v8/v9. Review the counts and choose whether to include passwords. Import adds new remote profiles and skips local Node servers. Automatic login starts off for these profiles.
 - **Check for updates** (header button): looks for a newer installer only when you press it. If one is available, the button becomes **Download update**. That saves the installer in your Downloads folder and leaves the install instructions on screen until you close the app. Close the app, then run that file yourself
 - Local log files for troubleshooting (no browsing data, URLs, page content, or credentials logged)
-- Small installers: English-only Chromium locale, maximum compression, spellcheck disabled (AppImage ~90 MB, .deb ~90 MB)
+- Installers include the English Chromium locale, use maximum compression and disable spellcheck
 - Cross-platform installers built by GitHub Actions
 
 ### Diagnostics
@@ -132,7 +138,7 @@ Older copies of the app are on **[Releases](https://github.com/emirikol1/chris-c
 3. Click **Connect** — you land in the game logged in.
 4. To use **FLC MUD**, tick **Mud** in the toolbar, complete **Mud Setup** (provider → **Test Server** → model → **Save**), then connect to a game so chat can be captured.
 
-Saved data (servers, GPU prefs, MUD settings, logs) lives in the app's user data directory — not in the install folder.
+Packaged copies keep servers, GPU preferences, MUD settings and logs in the app's user data directory. A development checkout keeps its own `data/` (including Chromium sessions) and `logs/`.
 
 ## More detail
 
@@ -161,12 +167,12 @@ The message tells an nginx admin how to turn on HTTP/2 and let browsers reuse th
 
 ### Develop from source
 
-Requirements: **Node.js 22+** and **npm**.
+Use **Node.js 22.12+** and **npm**. The desktop runtime is pinned in the lockfile. macOS builds require macOS 13 or later.
 
 ```bash
 git clone https://github.com/emirikol1/chris-custom-flc-multios.git
 cd chris-custom-flc-multios
-npm install
+npm ci
 npm start
 ```
 
@@ -184,14 +190,25 @@ npm run dist:win     # Windows NSIS installer
 npm run dist:mac     # macOS DMG
 ```
 
-Output goes to `dist/` on that machine. Published installers are the GitHub Release files. The `predist` step refuses to package if dev `data/servers.json` or log files are present.
+Build from a clean checkout. The packaging check stops if development profiles, API settings or log files are present. Keep those files in your working copy. To run tests before packaging on Linux without writing local logs, use `FOUNDRY_ZERO_LOG=1 npm test`. Output goes to `dist/` on the build machine. Pushing to the default branch starts the GitHub Actions installer and release workflow.
+
+#### Install a second copy on Linux
+
+After `npm run dist:linux`, run both commands from the same clean checkout.
+
+```bash
+bash scripts/install-comparison.sh --dry-run
+bash scripts/install-comparison.sh
+```
+
+The helper prints the versioned destination, launcher, menu item and profile. It refuses to overwrite an existing copy. Launch the **Comparison** menu entry to use a separate empty profile, including separate Chromium cookies, cache and logs. The normal installer still upgrades the standard app. To bring settings over, use **Export** in the original copy and **Import** in the comparison copy. The export contains saved credentials. No game connection is needed to transfer settings.
 
 ## Credits & attribution
 
 | Project | URL |
 |---------|-----|
 | **Foundry Lightweight Client (FLC)** — original inspiration | https://github.com/phenomen/flc |
-| FLC website | https://foundry.ruleplaying.com/flc |
+| FLC website | https://tools.ruleplaying.com/flc |
 | **This project** | https://github.com/emirikol1/chris-custom-flc-multios |
 
 The original [Foundry Lightweight Client](https://github.com/phenomen/flc) is an unofficial MIT-licensed app for managing and joining Foundry VTT servers. Chris's Custom FLC MultiOS reimplements and extends that idea for Windows, macOS, and Linux using Electron/Chromium, with optional AI play-by-play (FLC MUD) and other custom features.

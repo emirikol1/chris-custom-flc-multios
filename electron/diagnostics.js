@@ -49,18 +49,18 @@ function buildDiagnosticsText(input) {
 }
 
 /**
- * @param {{ clipboard?: { writeText?: (text: string) => void } }} deps
+ * @param {{ clipboard?: { writeText?: (text: string) => Promise<void> } }} deps
  * @param {string} text
- * @returns {{ ok: boolean, bytes: number }}
+ * @returns {Promise<{ ok: boolean, bytes: number }>}
  */
-function copyDiagnosticsText(deps, text) {
+async function copyDiagnosticsText(deps, text) {
   const value = typeof text === 'string' ? text : '';
   const clipboard = deps && deps.clipboard;
   if (!clipboard || typeof clipboard.writeText !== 'function') {
     return { ok: false, bytes: 0 };
   }
   try {
-    clipboard.writeText(value);
+    await clipboard.writeText(value);
     return { ok: true, bytes: Buffer.byteLength(value, 'utf8') };
   } catch {
     return { ok: false, bytes: 0 };

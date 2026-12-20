@@ -544,7 +544,7 @@ function createAdminContactHandlers(deps) {
         err.name = 'ClipboardError';
         throw err;
       }
-      options.clipboard.writeText(mail.clipboardText);
+      await options.clipboard.writeText(mail.clipboardText);
     } catch (err) {
       warn(options, err);
       return { ok: false, reason: 'clipboard-failed' };

@@ -148,6 +148,15 @@ function readProviderConfig(filePath) {
   }
 }
 
+// Reuse an omitted key only for the same saved endpoint. A different
+// provider or URL must not receive the previous provider's credentials.
+function savedKeyForEndpoint(filePath, input) {
+  const preset = getPreset(asTrimmedString(input.preset) || DEFAULT_PRESET_ID);
+  const url = normalizeBaseUrl(asTrimmedString(input.baseUrl) || preset?.baseUrl);
+  const saved = readProviderConfig(filePath);
+  return preset?.id === saved.preset && url === normalizeBaseUrl(saved.baseUrl) ? saved.apiKey : '';
+}
+
 /**
  * @param {string} filePath
  * @param {Partial<ProviderConfig>} cfg
@@ -173,7 +182,7 @@ function writeProviderConfig(filePath, cfg) {
 
   let apiKey;
   if (input.apiKey === undefined) {
-    apiKey = readProviderConfig(filePath).apiKey;
+    apiKey = savedKeyForEndpoint(filePath, input);
   } else {
     apiKey = asTrimmedString(input.apiKey);
   }
@@ -297,6 +306,7 @@ module.exports = {
   getPreset,
   readProviderConfig,
   writeProviderConfig,
+  savedKeyForEndpoint,
   publicProviderConfig,
   loadProvider,
   filterModelsForPreset,
