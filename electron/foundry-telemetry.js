@@ -923,20 +923,21 @@ const TELEMETRY_SCRIPT = `(function () {
     return wrapped;
   }
 
-  function callHook(orig, owner, hookName, fn) {
-    var name = '';
-    var pkg = 'foundry';
-    var wrapped = fn;
-    if (typeof orig !== 'function') return 0;
-    if (fn && fn.__flcPhase) {
-      try { return orig.call(owner, hookName, fn); } catch (e0) { return 0; }
-    }
-    try { name = typeof hookName === 'string' ? hookName : ''; } catch (e1) { name = ''; }
-    try { pkg = packageIdFromStack(); } catch (e2) { pkg = 'foundry'; }
-    if (typeof fn === 'function') {
-      try { wrapped = wrapHookFn(name, fn, pkg); } catch (e3) { wrapped = fn; }
-    }
-    try { return orig.call(owner, hookName, wrapped); } catch (e4) { return 0; }
+  function callHook(orig, owner, args) {
+    var name = args[0];
+    var fn = args[1];
+    var wrapped = null;
+    try {
+      if (fnToWrap && validToken(name) && typeof fn === 'function' && !fn.__flcPhase && !fn.__flcHookWrapped) {
+        // Reuse the identity off() knows, even when a startup callback is
+        // registered again after ready. New gameplay callbacks need no timing.
+        wrapped = recallWrap(fn, name);
+        if (!wrapped && hookTiming) wrapped = wrapHookFn(name, fn, packageIdFromStack());
+        if (wrapped) args[1] = wrapped;
+      }
+    } catch (e) {}
+    // once() can delegate to on() with a third argument controlling removal.
+    try { return orig.apply(owner, args); } catch (e2) { return 0; }
   }
 
   function wrapHooks(hooks) {
@@ -949,22 +950,19 @@ const TELEMETRY_SCRIPT = `(function () {
     origOff = hooks.off;
     if (typeof origOn !== 'function' && typeof origOnce !== 'function') return hooks;
     if (typeof origOn === 'function') {
-      hooks.on = function (hookName, fn) { return callHook(origOn, hooks, hookName, fn); };
+      hooks.on = function (hookName, fn) { return callHook(origOn, hooks, arguments); };
     }
     if (typeof origOnce === 'function') {
-      hooks.once = function (hookName, fn) { return callHook(origOnce, hooks, hookName, fn); };
+      hooks.once = function (hookName, fn) { return callHook(origOnce, hooks, arguments); };
     }
     if (typeof origOff === 'function') {
       hooks.off = function (hookName, fnOrId) {
-        var wrapped = fnOrId;
-        var name = '';
         var found = null;
         if (typeof fnOrId === 'function') {
-          try { name = typeof hookName === 'string' ? hookName : ''; } catch (e0) { name = ''; }
-          try { found = recallWrap(fnOrId, name); } catch (e1) { found = null; }
-          if (found) wrapped = found;
+          found = recallWrap(fnOrId, hookName);
+          if (found) arguments[1] = found;
         }
-        try { return origOff.call(hooks, hookName, wrapped); } catch (e2) { return 0; }
+        try { return origOff.apply(hooks, arguments); } catch (e2) { return 0; }
       };
     }
     try { hooks.__flcWrapped = true; } catch (e3) {}

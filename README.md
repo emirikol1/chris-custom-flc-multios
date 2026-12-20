@@ -50,8 +50,18 @@ When the app is open, **[add your game](#first-run)**.
 
 - Chromium-based game view (same engine family as Chrome)
 - **Dark**, **Light**, **Ember** and **System** themes for Join and server configuration. Reopen any existing configuration window to see the new theme.
-- **WebGL** estimates hardware or software rendering from a real browser context. Hover over the badge for renderer details. **Auto** lets Chromium choose hardware when available. **Force software** requests SwiftShader. Close game windows before restarting this copy to change modes.
+- **WebGL** estimates hardware or software rendering from a real browser context. Hover over the badge for renderer details. **Auto** asks Chromium to prefer a high-performance GPU when available. **Force software** requests SwiftShader. Close game windows before restarting this copy to change modes.
 - Automatic fallback to software WebGL (SwiftShader) when hardware rendering fails, with app relaunch to apply
+
+### Scene performance
+
+With hardware WebGL, FLC requests whole-frame video uploads on compatible PIXI 8 renderers. PIXI 7 already does this for native video textures. This works across modules that use the renderer's standard video uploader. Chromium still selects a decoder per video. Some formats, including transparent WebM, can require CPU decoding even when the GPU draws the scene.
+
+Choose **View → Scene performance** in a game window. **Automatic** reduces load temporarily after stalls. **Reduced load** keeps a ceiling of 30 FPS on the game's own ticker. **Foundry defaults** removes FLC's video and frame rate adjustments immediately. The selection lasts for this window. FLC respects lower limits, leaves shared timers alone and never writes Foundry settings.
+
+Under load, large muted loops can refresh their textures up to 12 times per second. Video playback time, audio, fog, walls and vision rules stay under the game's control. FLC leaves camera streams, small effects, custom update schedules and unrelated textures alone.
+
+To investigate pauses of half a second or more, open **View → Diagnostics → World Statistics** or **Open problem log**. The latest pause includes its duration, estimated overlap with long JavaScript tasks when available, visible Sequencer effect count when available, number of limited videos and current FPS ceiling. No effect names or media addresses are collected by this check.
 
 ### FLC MUD (AI play-by-play)
 

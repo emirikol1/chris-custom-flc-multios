@@ -144,6 +144,7 @@ describe('empty snapshot', () => {
         scene: { tokens: null, tiles: null, lights: null, walls: null },
         performanceMode: null,
         fps: null,
+        frameStall: null,
       },
       sync: {
         state: 'unknown',
@@ -688,6 +689,32 @@ describe('world, sample, and main-side signals', () => {
     expect(cleared.client.rendererGone).toEqual({ count: 1, lastReason: 'crashed' });
     expect(cleared.resources.rendererCpuPercent).toBe(12.5);
     expect(cleared.resources.rendererHeapUsedBytes).toBe(111);
+  });
+
+  it('stores bounded frame gaps only after ready and drops untrusted metadata', () => {
+    const c = createCollector({ now: () => 42000 });
+    const event = {
+      type: 'frameStall', gapMs: 500, blockedMs: 0, effects: 12, limitedVideos: 2,
+      capFps: 0, at: 123, url: 'https://secret.example',
+    };
+    c.ingest(event);
+    expect(c.snapshot().world.frameStall).toBeNull();
+    c.mark('ready');
+    for (const gapMs of [499, 30001, NaN, Infinity, '520', null]) c.ingest({ ...event, gapMs });
+    expect(c.snapshot().world.frameStall).toBeNull();
+    c.ingest(event);
+    const saved = c.snapshot().world.frameStall;
+    expect(saved).toEqual({
+      at: 42000, gapMs: 500, blockedMs: 0, effects: 12, limitedVideos: 2, capFps: 0,
+    });
+    saved.gapMs = 1;
+    expect(c.snapshot().world.frameStall.gapMs).toBe(500);
+    c.ingest({ ...event, gapMs: 30000, blockedMs: 30001, effects: '2', limitedVideos: -1, capFps: Infinity });
+    expect(c.snapshot().world.frameStall).toEqual({
+      at: 42000, gapMs: 30000, blockedMs: null, effects: null, limitedVideos: null, capFps: null,
+    });
+    c.newDocument();
+    expect(c.snapshot().world.frameStall).toBeNull();
   });
 
   it('stores validated per-package hook time from the ready phase', () => {

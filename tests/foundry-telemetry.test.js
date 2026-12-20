@@ -828,6 +828,55 @@ describe('buildTelemetryScript', () => {
     expect(JSON.stringify(next)).not.toContain('secret.example');
   });
 
+  it('preserves delegated once options during startup and gameplay', () => {
+    const target = new EventTarget();
+    const { sandbox } = runTelemetry((page) => {
+      page.Hooks = {
+        on: target.addEventListener.bind(target),
+        once(name, fn, options) {
+          this.on(name, fn, { ...options, once: true });
+        },
+      };
+    });
+    const calls = [];
+    for (const phase of ['setup', 'ready']) {
+      target.dispatchEvent(new Event(phase));
+      const controller = new AbortController();
+      sandbox.Hooks.once('effect', () => calls.push(phase));
+      sandbox.Hooks.once('effect', () => calls.push('canceled'), { signal: controller.signal });
+      controller.abort();
+      target.dispatchEvent(new Event('effect'));
+      target.dispatchEvent(new Event('effect'));
+    }
+    expect(calls).toEqual(['setup', 'ready']);
+  });
+
+  it('stops collecting stacks after ready and retains off for reused callbacks', () => {
+    let stacks = 0;
+    const target = new EventTarget();
+    const ctx = runTelemetry((page) => {
+      page.Error = function Error() { stacks += 1; };
+      page.Hooks.on = target.addEventListener.bind(target);
+      page.Hooks.off = target.removeEventListener.bind(target);
+    });
+    const { Hooks } = ctx.sandbox;
+    let calls = 0;
+    const effect = () => { calls += 1; };
+    Hooks.on('effect', effect);
+    expect(stacks).toBe(1);
+    ctx.hooks.ready();
+    const atReady = stacks;
+    Hooks.off('effect', effect);
+    Hooks.on('effect', effect);
+    Hooks.off('effect', effect);
+    Hooks.on('another', effect, { capture: true });
+    Hooks.off('another', effect, { capture: true });
+    target.dispatchEvent(new Event('effect'));
+    target.dispatchEvent(new Event('another'));
+    expect(calls).toBe(0);
+    expect(stacks).toBe(atReady);
+  });
+
   it('times hook callbacks by package until ready and keeps off working', () => {
     const registered = [];
     let seq = 1;

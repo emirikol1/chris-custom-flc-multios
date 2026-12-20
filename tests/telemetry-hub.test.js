@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { shortServerHash } from '../electron/log-ids.js';
 import { createTelemetryHub } from '../electron/telemetry-hub.js';
+import { detectIssues } from '../electron/issue-detector.js';
+import { createProblemLog } from '../electron/problem-log.js';
 
 function fakeHistory() {
   const rows = new Map();
@@ -22,6 +24,61 @@ afterEach(() => {
 });
 
 describe('createTelemetryHub', () => {
+  it('records separate frame stalls promptly without stats sampling and rate limits per server', () => {
+    vi.useFakeTimers();
+    const events = [];
+    const problemLog = createProblemLog({
+      filePath: 'memory.jsonl',
+      fs: {
+        mkdirSync() {},
+        statSync: () => ({ size: 0 }),
+        appendFileSync: (_, line) => events.push(JSON.parse(line)),
+      },
+    });
+    const hub = createTelemetryHub({ detector: detectIssues, problemLog });
+    const reports = [];
+    for (const [id, serverId] of [['w1', 's'], ['w2', 's'], ['w3', 'other']]) {
+      hub.attach(id, { serverId });
+      hub.mark(id, 'ready');
+    }
+    hub.onChange('w1', (body) => reports.push(body.findings.map((f) => f.id)));
+    const stall = { type: 'frameStall', gapMs: 1200, blockedMs: 920, effects: 8, capFps: 0 };
+    hub.ingest('w1', { ...stall, gapMs: -1 });
+    hub.ingest('w1', stall);
+    expect(events).toMatchObject([{
+      id: 'frame-stall', endedBy: 'event', durationMs: 0, server: shortServerHash('s'),
+      evidence: 'gapMs=1200 blockedMs=920 effects=8 capFps=0',
+    }]);
+    hub.ingest('w3', stall);
+    expect(events).toHaveLength(2);
+    vi.advanceTimersByTime(1000);
+    expect(reports.at(-1)).toContain('frame-stall');
+    vi.advanceTimersByTime(13999);
+    expect(reports.at(-1)).not.toContain('frame-stall');
+    expect(hub.snapshot('w1').world.frameStall.gapMs).toBe(1200);
+    hub.ingest('w2', stall);
+    expect(hub.snapshot('w2').world.frameStall).toBeNull();
+    expect(events).toHaveLength(2);
+    vi.advanceTimersByTime(1);
+    hub.ingest('w1', stall);
+    for (const id of ['w1', 'w2', 'w3']) hub.detach(id);
+    expect(events).toHaveLength(3);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('cancels pending frame warnings when the game document changes', () => {
+    vi.useFakeTimers();
+    const hub = createTelemetryHub({ detector: detectIssues });
+    hub.attach('game');
+    hub.mark('game', 'ready');
+    hub.ingest('game', { type: 'frameStall', gapMs: 1200 });
+    hub.newDocument('game');
+    vi.advanceTimersByTime(1000);
+    expect(hub.snapshot('game').world.frameStall).toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
+    hub.detach('game');
+  });
+
   it('passes a previous crash into the detector', () => {
     let seen = null;
     const hub = createTelemetryHub({

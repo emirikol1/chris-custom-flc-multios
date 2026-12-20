@@ -634,6 +634,19 @@ describe('detectIssues', () => {
     expect(finding.evidence).not.toContain('not ok');
   });
 
+  it('briefly flags a recent frame gap even in a long session with no long-task data', () => {
+    const snap = healthy();
+    const at = snap.startedAt + 3600000;
+    snap.world.frameStall = { at, gapMs: 1980, blockedMs: null, effects: 5, limitedVideos: 2, capFps: 30 };
+    const issue = run(snap, { now: at + 10000, baselineReady: false }).find((f) => f.id === 'frame-stall');
+    expect(issue).toMatchObject({
+      category: 'client', severity: 'warn',
+      evidence: 'gapMs=1980 effects=5 limitedVideos=2 capFps=30',
+    });
+    expect(run(snap, { now: at + 15000 })).toEqual([]);
+    expect(run(snap, { now: at - 1 })).toEqual([]);
+  });
+
   it('flags game stalls from long-task count or the worst task', () => {
     const quiet = healthy();
     quiet.client.longTasks = { count: 19, worstMs: 999 };

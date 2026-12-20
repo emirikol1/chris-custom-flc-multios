@@ -248,6 +248,7 @@ function emptyWorld() {
     scene: emptyScene(),
     performanceMode: null,
     fps: null,
+    frameStall: null,
     hookTime: null,
   };
 }
@@ -767,6 +768,23 @@ function createCollector(opts) {
     noteRates(payload.requestsOut, payload.messagesIn);
   }
 
+  function ingestFrameStall(payload) {
+    const gapMs = finiteNumber(payload.gapMs);
+    if (wallPhases.ready == null || gapMs == null || gapMs < 500 || gapMs > 30000) return false;
+    const blockedMs = nonNegCount(payload.blockedMs);
+    const capFps = nonNegCount(payload.capFps);
+    const count = (n) => Number.isSafeInteger(n) && n >= 0 ? n : null;
+    world.frameStall = {
+      at: now(),
+      gapMs: Math.round(gapMs),
+      blockedMs: blockedMs != null && blockedMs <= 30000 ? Math.round(blockedMs) : null,
+      effects: count(payload.effects),
+      limitedVideos: count(payload.limitedVideos),
+      capFps: capFps != null && capFps <= 1000 ? capFps : null,
+    };
+    return true;
+  }
+
   function ingestSample(payload) {
     pageWall(payload.at);
     const heapUsed = finiteNumber(payload.heapUsedBytes);
@@ -889,8 +907,11 @@ function createCollector(opts) {
       else if (type === 'worldSizes') ingestWorldSizes(payload);
       else if (type === 'sample') ingestSample(payload);
       else if (type === 'progress') ingestProgress(payload);
-      else return;
+      else if (payload.type === 'frameStall') {
+        if (!ingestFrameStall(payload)) return;
+      } else return;
       touch();
+      return true;
     } catch (err) {
       /* malformed payloads are dropped */
     }
@@ -972,6 +993,7 @@ function createCollector(opts) {
         scene: Object.assign({}, world.scene),
         performanceMode: world.performanceMode,
         fps: world.fps,
+        frameStall: world.frameStall ? { ...world.frameStall } : null,
         hookTime: world.hookTime ? {
           totalMs: world.hookTime.totalMs,
           packages: world.hookTime.packages,

@@ -319,6 +319,32 @@ describe('containsSensitivePattern', () => {
 });
 
 describe('buildTroubleshootingReport', () => {
+  it('exports only measured frame stall values, with the event time in UTC', () => {
+    const frameStall = {
+      gapMs: 2450, blockedMs: 800, effects: 4, limitedVideos: 2, capFps: 30,
+      at: GENERATED.getTime() - 10000,
+    };
+    const data = { snapshot: { world: { frameStall: { ...frameStall, name: 'SECRET', privateId: 999 } } } };
+    expect(buildReportObject(data).world.frameStall).toEqual(frameStall);
+    const text = buildTroubleshootingReport(data);
+    expect(text).toContain('Last render pause 2.45 s at 2026-10-06T19:59:50.000Z');
+    expect(text).toContain('long task overlap ~800 ms');
+    expect(text).toContain('visible Sequencer effects 4');
+    expect(text).toContain('videos limited 2');
+    expect(text).toContain('FPS cap 30');
+    expect(text).not.toContain('SECRET');
+  });
+
+  it('keeps zero distinct from unavailable measurements and skips invalid pauses', () => {
+    const frameStall = { gapMs: 850, blockedMs: null, effects: 'SECRET', limitedVideos: 0, capFps: 0 };
+    const data = { snapshot: { world: { frameStall } } };
+    const line = buildTroubleshootingReport(data).split('\n').find((row) => row.startsWith('Last render pause'));
+    expect(line).toBe('Last render pause 850 ms | videos limited 0 | no FPS cap');
+    frameStall.gapMs = Infinity;
+    expect(buildReportObject(data).world.frameStall).toBeNull();
+    expect(buildTroubleshootingReport(data)).not.toContain('Last render pause');
+  });
+
   it('keeps versions and counts and drops every poisoned string', () => {
     const report = buildReportObject(input());
     const text = buildTroubleshootingReport(input());

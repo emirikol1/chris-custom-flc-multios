@@ -13,7 +13,7 @@ const {
   getNarratorRoot,
   getDataDir,
 } = require('./paths');
-const { readGpuPrefs } = require('./gpu-prefs');
+const { configureGraphics, readGpuPrefs } = require('./gpu-prefs');
 const { browserLikeUserAgent } = require('./user-agent');
 const { APP_VERSION } = require('./app-version');
 const { PROJECT_PAGE, launchProjectPage } = require('./project-link');
@@ -51,10 +51,8 @@ const {
 // (game windows, popouts, hidden Get Users window) created after this point.
 app.userAgentFallback = browserLikeUserAgent(app.userAgentFallback, app.name);
 
+configureGraphics(app.commandLine, gpuPrefsAtStartup, process.platform);
 if (gpuPrefsAtStartup.preferSoftwareWebgl) {
-  app.commandLine.appendSwitch('enable-unsafe-swiftshader');
-  app.commandLine.appendSwitch('use-gl', 'angle');
-  app.commandLine.appendSwitch('use-angle', 'swiftshader');
   logInfo('[main] Software WebGL (SwiftShader) enabled from gpu-prefs');
 }
 

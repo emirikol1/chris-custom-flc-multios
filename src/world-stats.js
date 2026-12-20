@@ -492,6 +492,25 @@
     }
   }
 
+  function renderFrameStall(stall) {
+    const line = $("world-frame-stall");
+    if (!line) return;
+    if (!stall || !Number.isFinite(stall.gapMs) || stall.gapMs <= 0) {
+      line.hidden = true;
+      line.textContent = "";
+      return;
+    }
+    const when = Number.isFinite(stall.at) ? new Date(stall.at) : null;
+    const time = when && Number.isFinite(when.getTime()) ? ` at ${when.toLocaleTimeString()}` : "";
+    const parts = [`Last render pause ${fmt.formatMs(stall.gapMs)}${time}`];
+    if (Number.isFinite(stall.blockedMs)) parts.push(`long task overlap ~${fmt.formatMs(stall.blockedMs)}`);
+    if (Number.isFinite(stall.effects)) parts.push(`visible Sequencer effects ${fmtCount(stall.effects)}`);
+    if (Number.isFinite(stall.limitedVideos)) parts.push(`videos limited ${fmtCount(stall.limitedVideos)}`);
+    if (Number.isFinite(stall.capFps)) parts.push(stall.capFps === 0 ? "no FPS cap" : `FPS cap ${fmtFps(stall.capFps)}`);
+    setText("world-frame-stall", parts.join(" · "));
+    line.hidden = false;
+  }
+
   function renderWorld(world) {
     const data = world && typeof world === "object" ? world : {};
     const system = data.system && typeof data.system === "object" ? data.system : {};
@@ -505,6 +524,7 @@
     else setText("world-system", `${systemId} ${systemVersion}`);
     setText("world-perf", fmtScalar(data.performanceMode));
     setText("world-fps", fmtFps(data.fps));
+    renderFrameStall(data.frameStall);
     renderModules(world && typeof world === "object" ? world : null);
     const counts = data.documents && typeof data.documents === "object" ? data.documents : {};
     const sizes = data.documentBytes && typeof data.documentBytes === "object" ? data.documentBytes : {};

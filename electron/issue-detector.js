@@ -76,6 +76,7 @@ const ERROR_NAME = /^[A-Z][A-Za-z0-9_]{0,63}$/;
 const CERT_KEY = /^ERR_CERT_[A-Z0-9_]+$/;
 const CAUSES = new Set(['local-offline', 'server-unreachable', 'socket-stalled']);
 const GONE_REASONS = new Set(['clean-exit', 'abnormal-exit', 'killed', 'crashed', 'oom', 'launch-failed', 'integrity-failure']);
+const FRAME_STALL_ACTIVE_MS = 12000;
 
 /**
  * @param {unknown} value
@@ -777,6 +778,28 @@ function localPhaseFinding(snap, thresholds, rel) {
   );
 }
 
+function frameStallFinding(snap, now) {
+  const event = section(section(snap, 'world'), 'frameStall');
+  const at = num(event.at);
+  const gap = num(event.gapMs);
+  if (at == null || now == null || now < at || now - at >= FRAME_STALL_ACTIVE_MS) return null;
+  if (gap == null || gap < 500 || gap > 30000) return null;
+  return make(
+    'frame-stall',
+    'client',
+    'warn',
+    'Rendering paused during play',
+    pairs([
+      ['gapMs', gap],
+      ['blockedMs', num(event.blockedMs)],
+      ['effects', num(event.effects)],
+      ['limitedVideos', num(event.limitedVideos)],
+      ['capFps', num(event.capFps)],
+    ]),
+    'A frame was delayed. Compare frame gaps and main-thread blocking with fewer animated effects.',
+  );
+}
+
 /**
  * @param {object} snap
  * @param {object} thresholds
@@ -1069,6 +1092,7 @@ function compareFindings(a, b) {
  *   history?: object[],
  *   baselineReady?: boolean,
  *   speedIndex?: number | null,
+ *   now?: number,
  * }} [options]
  * `speedIndex` is accepted for callers. Comparisons use join history from this
  * machine, so the index does not move a threshold by itself.
@@ -1108,6 +1132,7 @@ function detectIssues(snapshot, options) {
     pageErrorFinding(snap, thresholds),
     softwareWebglFinding(snap),
     flags.suppressSoft ? null : localPhaseFinding(snap, thresholds, rel),
+    frameStallFinding(snap, num(opts.now) ?? num(snap.updatedAt)),
     stallFinding(snap, thresholds),
     outdatedFinding(snap),
     heapFinding(snap, thresholds),
@@ -1169,6 +1194,8 @@ function categoryCounts(findings) {
 
 module.exports = {
   DEFAULT_THRESHOLDS,
+  FRAME_STALL_ACTIVE_MS,
+  frameStallFinding,
   detectIssues,
   summarizeFindings,
   categoryCounts,

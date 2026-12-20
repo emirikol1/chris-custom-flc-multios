@@ -27,6 +27,7 @@ const PHASES = ['connect', 'joinPageLoaded', 'autologinArmed', 'autologinSubmitt
 const DURATIONS = ['loginMs', 'pageLoadMs', 'transfersMs', 'worldDataMs', 'initMs', 'i18nMs', 'setupMs', 'canvasMs', 'totalMs'];
 const DOCUMENTS = ['actors', 'items', 'scenes', 'journal', 'tables', 'macros', 'playlists', 'cards', 'folders', 'users', 'messages', 'packs'];
 const SCENE = ['tokens', 'tiles', 'lights', 'walls'];
+const FRAME_STALL = ['gapMs', 'blockedMs', 'effects', 'limitedVideos', 'capFps', 'at'];
 const GPU_FEATURES = ['webgl', 'webgl2', 'gpu_compositing', 'rasterization', 'video_decode'];
 const TRANSFER_FIELDS = ['requests', 'transferBytes', 'encodedBytes', 'decodedBytes', 'cachedRequests', 'durationMs'];
 const RESOURCE_FIELDS = ['rendererHeapUsedBytes', 'rendererHeapLimitBytes', 'rendererCpuPercent', 'rendererMemoryBytes', 'gpuCpuPercent', 'gpuMemoryBytes', 'systemTotalBytes', 'systemFreeBytes', 'loadAvg1', 'cacheBytes', 'cacheLimitBytes'];
@@ -48,7 +49,8 @@ const REPORT_FIELDS = {
   module: ['id', 'version'],
   documents: DOCUMENTS,
   scene: SCENE,
-  world: ['documents', 'documentBytes', 'scene', 'performanceMode', 'fps', 'hookTime'],
+  world: ['documents', 'documentBytes', 'scene', 'performanceMode', 'fps', 'frameStall', 'hookTime'],
+  frameStall: FRAME_STALL,
   phases: PHASES,
   durations: DURATIONS,
   transfers: ['requests', 'transferBytes', 'encodedBytes', 'decodedBytes', 'cachedRequests', 'cacheHitRatio', 'revalidatedRequests', 'durationMs', 'busyMs', 'ttfbP50Ms', 'ttfbP95Ms', 'downloadP95Ms', 'slowDownloads', 'cacheReadBytes', 'cacheReadMs', 'cacheReadP95Ms', 'cacheReadSlow', 'byType', 'protocolH1', 'protocolH2', 'scriptH1'],
@@ -466,6 +468,7 @@ function assemble(input) {
   const source = isPlain(input) ? input : {};
   const snapshot = isPlain(source.snapshot) ? source.snapshot : {};
   const world = isPlain(snapshot.world) ? snapshot.world : {};
+  const frameStall = copyNumbers(world.frameStall, FRAME_STALL);
   const transfers = isPlain(snapshot.transfers) ? snapshot.transfers : {};
   const sync = isPlain(snapshot.sync) ? snapshot.sync : {};
   const net = isPlain(snapshot.net) ? snapshot.net : {};
@@ -490,6 +493,7 @@ function assemble(input) {
       scene: copyNumbers(world.scene, SCENE),
       performanceMode: copyNum(world.performanceMode) ?? copyToken(world.performanceMode),
       fps: copyNum(world.fps),
+      frameStall: frameStall.gapMs > 0 ? frameStall : null,
       hookTime: copyHookTime(world.hookTime),
     },
     timeline: {
@@ -760,6 +764,16 @@ function render(report) {
   lines.push(`Documents ${formatDocuments(report.world.documents, report.world.documentBytes)}`);
   lines.push(`Scene ${formatCounts(report.world.scene)}`);
   lines.push(`Performance ${showScalar(report.world.performanceMode)} | fps ${showNum(report.world.fps)}`);
+  const stall = report.world.frameStall;
+  if (stall) {
+    const when = stall.at == null ? null : generatedIso(stall.at);
+    const parts = [`Last render pause ${formatMs(stall.gapMs)}${when ? ' at ' + when : ''}`];
+    if (stall.blockedMs != null) parts.push(`long task overlap ~${formatMs(stall.blockedMs)}`);
+    if (stall.effects != null) parts.push(`visible Sequencer effects ${showNum(stall.effects)}`);
+    if (stall.limitedVideos != null) parts.push(`videos limited ${showNum(stall.limitedVideos)}`);
+    if (stall.capFps != null) parts.push(stall.capFps === 0 ? 'no FPS cap' : `FPS cap ${showNum(stall.capFps)}`);
+    lines.push(parts.join(' | '));
+  }
   const slowPackages = formatSlowPackages(report.world.hookTime);
   if (slowPackages) lines.push(slowPackages);
   lines.push('');

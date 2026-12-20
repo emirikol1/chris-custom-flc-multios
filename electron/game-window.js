@@ -19,6 +19,7 @@ const { attachMediaProtocol, MEDIA_URLS } = require('./media-protocol');
 const { expectedTotals, computeFills, monotonic, GAUGES, gaugeBinding } = require('./join-gauges');
 const { getLogsDir, getDataDir } = require('./paths');
 const { applyEffectsPanelStyles } = require('./effects-panel');
+const { buildScenePerformanceScript } = require('./scene-performance');
 const { note: noteSessionCause } = require('./session-guard');
 const { writeCrash, readCrashReportText } = require('./crash-report');
 const { buildTroubleshootingReport } = require('./ts-report');
@@ -108,6 +109,8 @@ const autologinContextByWebContents = new WeakMap();
 const autologinPausedByWebContents = new WeakMap();
 /** @type {WeakMap<import('electron').BrowserWindow, boolean>} */
 const centerPromptsByWin = new WeakMap();
+const scenePerformanceByWin = new WeakMap();
+const hardwareWebglByWin = new WeakMap();
 /** @type {WeakMap<import('electron').BrowserWindow, boolean>} */
 const promptHighlightByWin = new WeakMap();
 /** @type {WeakMap<import('electron').BrowserWindow, string>} */
@@ -488,11 +491,24 @@ async function armLogoutIntent(win) {
 /**
  * @param {import('electron').BrowserWindow} win
  */
+function applyScenePerformance(win) {
+  if (win.isDestroyed() || !isGamePageUrl(win.webContents.getURL())) return;
+  const script = buildScenePerformanceScript(scenePerformanceByWin.get(win), hardwareWebglByWin.get(win));
+  win.webContents.executeJavaScript(script).catch(() => {
+    if (!win.isDestroyed()) logWarn('[game-window] scene performance controls unavailable');
+  });
+}
+
 function installGameMenu(win) {
   if (!win || win.isDestroyed()) return;
   const enabled = centerPromptsByWin.get(win) !== false;
   const menu = Menu.buildFromTemplate(gameWindowMenuTemplate({
     centerPrompts: enabled,
+    scenePerformance: scenePerformanceByWin.get(win),
+    onScenePerformance(mode) {
+      scenePerformanceByWin.set(win, mode);
+      applyScenePerformance(win);
+    },
     promptHighlight: promptHighlightByWin.get(win) !== false,
     promptAutoRaise: promptAutoRaiseByWin.get(win) !== false,
     promptGlow: promptGlowByWin.get(win) || 'blue',
@@ -2660,6 +2676,7 @@ function openGameWindow(payload, gpuPrefsPath) {
     if (url === ctx.lastNavUrl && now - ctx.lastNavAt < 2000) return;
     ctx.lastNavUrl = url;
     ctx.lastNavAt = now;
+    hardwareWebglByWin.delete(win);
     stopSnapshotLoop(ctx);
     ctx.loadSeq += 1;
     resetJoinGauges(win, ctx.loadSeq);
@@ -2682,6 +2699,8 @@ function openGameWindow(payload, gpuPrefsPath) {
     const result = await probeWebgl(win.webContents, prefsAtOpen);
     if (win.isDestroyed() || loadSeq !== ctx.loadSeq) return;
     notifyJoin('webgl:status', result);
+    hardwareWebglByWin.set(win, result.mode === 'hardware' && !prefsAtOpen.preferSoftwareWebgl);
+    applyScenePerformance(win);
 
     if (deps.hub && hubId && typeof deps.hub.setClient === 'function') {
       deps.hub.setClient(hubId, {

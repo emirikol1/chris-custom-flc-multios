@@ -3,9 +3,9 @@
 /**
  * One join collector per game window. Electron stays outside: the caller
  * passes a clock, a logger, join history, and the issue detector.
- * Listeners are throttled to one call per 1000 ms. Problem-log updates use
- * that same cadence. The ready phase logs one summary and records history
- * once per load.
+ * Listeners and ongoing problems are throttled to one call per 1000 ms.
+ * Frame stalls are logged on receipt. The ready phase logs one summary and
+ * records history once per load.
  */
 
 const { shortServerHash } = require('./log-ids');
@@ -17,9 +17,10 @@ const {
   summarizeForHistory,
   compareWithHistory,
 } = require('./join-telemetry');
-const { summarizeFindings } = require('./issue-detector');
+const { FRAME_STALL_ACTIVE_MS, frameStallFinding, summarizeFindings } = require('./issue-detector');
 
 const THROTTLE_MS = 1000;
+const FRAME_STALL_INTERVAL_MS = 15000;
 
 /**
  * @param {{
@@ -28,7 +29,7 @@ const THROTTLE_MS = 1000;
  *   history?: { record?: Function, list?: Function },
  *   detector?: Function,
  *   thresholds?: object,
- *   problemLog?: { observe?: Function, closeServer?: Function },
+ *   problemLog?: { observe?: Function, closeServer?: Function, recordEvent?: Function },
  *   profileFor?: (serverId: string) => string,
  * }} [opts]
  */
@@ -47,6 +48,7 @@ function createTelemetryHub(opts) {
   const collectors = new Map();
   /** @type {Map<string, number>} */
   const lastProblemAt = new Map();
+  const lastFrameStallAt = new Map();
 
   function now() {
     try {
@@ -98,6 +100,7 @@ function createTelemetryHub(opts) {
     let findings = [];
     try {
       const found = detector(snap, {
+        now: now(),
         thresholds,
         systemInfo: extra.systemInfo || null,
         history: list,
@@ -195,20 +198,7 @@ function createTelemetryHub(opts) {
     return typeof ctx.serverId === 'string' && ctx.serverId ? ctx.serverId : ctx.id;
   }
 
-  /**
-   * One problem-log sample per server per throttle window. `body` is the
-   * payload just built for the listener flush.
-   * @param {object} ctx
-   * @param {object} body
-   */
-  function noteProblems(ctx, body) {
-    if (!problemLog || typeof problemLog.observe !== 'function') return;
-    const serverKey = serverKeyFor(ctx);
-    const stamp = now();
-    const prev = lastProblemAt.get(serverKey);
-    if (typeof prev === 'number' && stamp - prev < THROTTLE_MS) return;
-    lastProblemAt.set(serverKey, stamp);
-    const snap = body && body.snapshot && typeof body.snapshot === 'object' ? body.snapshot : {};
+  function problemContext(ctx, snap) {
     const world = snap.world && typeof snap.world === 'object' ? snap.world : {};
     const system = world.system && typeof world.system === 'object' ? world.system : {};
     let label = typeof ctx.label === 'string' ? ctx.label : '';
@@ -221,14 +211,27 @@ function createTelemetryHub(opts) {
       }
     }
     const serverHash = shortServerHash(ctx.serverId);
+    return {
+      profile: safeProfileLabel(label, serverHash),
+      serverHash,
+      foundryVersion: typeof world.foundryVersion === 'string' ? world.foundryVersion : null,
+      systemId: typeof system.id === 'string' ? system.id : null,
+      systemVersion: typeof system.version === 'string' ? system.version : null,
+    };
+  }
+
+  /** One problem-log sample per server per throttle window. */
+  function noteProblems(ctx, body) {
+    if (!problemLog || typeof problemLog.observe !== 'function') return;
+    const serverKey = serverKeyFor(ctx);
+    const stamp = now();
+    const prev = lastProblemAt.get(serverKey);
+    if (typeof prev === 'number' && stamp - prev < THROTTLE_MS) return;
+    lastProblemAt.set(serverKey, stamp);
     try {
-      problemLog.observe(serverKey, {
-        profile: safeProfileLabel(label, serverHash),
-        serverHash,
-        foundryVersion: typeof world.foundryVersion === 'string' ? world.foundryVersion : null,
-        systemId: typeof system.id === 'string' ? system.id : null,
-        systemVersion: typeof system.version === 'string' ? system.version : null,
-      }, Array.isArray(body.findings) ? body.findings : []);
+      // Frame stalls are recorded on receipt, independently of the sampling cadence.
+      const findings = body.findings.filter((item) => item && item.id !== 'frame-stall');
+      problemLog.observe(serverKey, problemContext(ctx, body.snapshot), findings);
     } catch (err) {
       warn(err);
     }
@@ -304,6 +307,7 @@ function createTelemetryHub(opts) {
       lastPhases: {},
       lastEmitAt: null,
       emitTimer: null,
+      stallTimer: null,
       dirty: false,
       sampling: false,
       intervalMs: 5000,
@@ -323,9 +327,13 @@ function createTelemetryHub(opts) {
       ctx.emitTimer = null;
     }
     ctx.listeners = [];
+    clearTimeout(ctx.stallTimer);
     const serverKey = serverKeyFor(ctx);
     lastProblemAt.delete(serverKey);
     collectors.delete(id);
+    if (![...collectors.values()].some((other) => serverKeyFor(other) === serverKey)) {
+      lastFrameStallAt.delete(serverKey);
+    }
     if (problemLog && typeof problemLog.closeServer === 'function') {
       try {
         problemLog.closeServer(serverKey, 'closed');
@@ -356,6 +364,27 @@ function createTelemetryHub(opts) {
     emitChange(ctx);
   }
 
+  function noteFrameStall(ctx, payload) {
+    const key = serverKeyFor(ctx);
+    const previous = lastFrameStallAt.get(key);
+    if (previous != null && now() - previous < FRAME_STALL_INTERVAL_MS) return;
+    if (!ctx.collector.ingest(payload)) return;
+    const snap = ctx.collector.snapshot();
+    const { at } = snap.world.frameStall;
+    lastFrameStallAt.set(key, at);
+    if (problemLog && typeof problemLog.recordEvent === 'function') {
+      try {
+        problemLog.recordEvent({ ...problemContext(ctx, snap), ...frameStallFinding(snap, at) });
+      } catch (err) {
+        warn(err);
+      }
+    }
+    // Expire the live warning even when stats sampling is off. Keep the last gap for reports.
+    clearTimeout(ctx.stallTimer);
+    ctx.stallTimer = setTimeout(() => emitChange(ctx), FRAME_STALL_ACTIVE_MS);
+    emitChange(ctx);
+  }
+
   /**
    * @param {string} id
    * @param {object} payloadIn
@@ -363,6 +392,7 @@ function createTelemetryHub(opts) {
   function ingest(id, payloadIn) {
     const ctx = ctxFor(id);
     if (!ctx) return;
+    if (payloadIn && payloadIn.type === 'frameStall') return noteFrameStall(ctx, payloadIn);
     ctx.collector.ingest(payloadIn);
     noteReady(ctx);
     emitChange(ctx);
@@ -374,6 +404,7 @@ function createTelemetryHub(opts) {
   function newDocument(id) {
     const ctx = ctxFor(id);
     if (!ctx) return;
+    clearTimeout(ctx.stallTimer);
     ctx.collector.newDocument();
     ctx.readyLogged = false;
     try {
@@ -391,6 +422,7 @@ function createTelemetryHub(opts) {
   function resetLoad(id, loadSeq) {
     const ctx = ctxFor(id);
     if (!ctx) return;
+    clearTimeout(ctx.stallTimer);
     ctx.collector.reset(loadSeq);
     ctx.readyLogged = false;
     ctx.lastPhases = {};
