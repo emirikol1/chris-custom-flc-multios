@@ -365,6 +365,11 @@ describe('buildTelemetryScript', () => {
       scene: { tokens: 7, tiles: 1, lights: 2, walls: 11 },
     });
     expect(JSON.stringify(sample)).not.toContain('SECRET');
+    ctx.sandbox.__flcScenePerformance = { stats: () => ({ fps: 29.8, ceiling: 30, videoFps: 12 }) };
+    ctx.fireInterval();
+    expect(ctx.payloads.filter(p => p.type === 'sample').pop()).toMatchObject({
+      fps: 29.8, sceneCap: 30, videoCap: 12,
+    });
 
     const leaked = JSON.stringify(ctx.payloads);
     expect(leaked).not.toContain('http');

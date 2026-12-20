@@ -21,7 +21,8 @@ function scene() {
       takeRecords() { return records.splice(0); }
     },
   });
-  const mode = (value, hardware = true) => vm.runInNewContext(buildScenePerformanceScript(value, hardware), { window });
+  const mode = (value, hardware = true, hz = 60, hidden = false) =>
+    vm.runInNewContext(buildScenePerformanceScript(value, hardware, hz, hidden), { window });
   function tick(delta = 16) {
     now += delta;
     expect(frames.length).toBe(1);
@@ -52,6 +53,90 @@ function clip(opts = {}) {
 }
 
 describe('game load protection', () => {
+  it('keeps the last viable cap if PIXI will not accept a lower one', () => {
+    const { ticker, tick, mode } = scene();
+    ticker.minFPS = 25;
+    tick(850);
+    expect(ticker.maxFPS).toBe(30);
+    for (let i = 0; i < 65; i++) tick(80);
+    expect(ticker.maxFPS).toBe(30);
+    mode('off');
+    expect(ticker.maxFPS).toBe(60);
+  });
+  it('uses less work when minimized and resumes the chosen mode without a false stall', () => {
+    const { ticker, tick, reports, mode, textures } = scene();
+    const { resource } = clip();
+    textures.push(resource);
+    mode('reduced');
+    tick();
+    mode('reduced', true, 60, true);
+    tick(5200);
+    expect(ticker.maxFPS).toBe(20);
+    expect(resource.autoUpdate).toBe(false);
+    mode('reduced');
+    tick(2500);
+    expect(ticker.maxFPS).toBe(30);
+    expect(reports).toHaveLength(0);
+    mode('off');
+    expect(resource.autoUpdate).toBe(true);
+    expect(ticker.maxFPS).toBe(60);
+  });
+  it('steps down under sustained load, then probes for headroom one step at a time', () => {
+    const { ticker, tick, window: w, smooth } = scene();
+    const run = (count, ms) => { for (let i = 0; i < count; i++) tick(ms); };
+    run(105, 25); // One short dip to 40 FPS should not change quality.
+    expect(ticker.maxFPS).toBe(60);
+    run(125, 25);
+    expect(ticker.maxFPS).toBe(45);
+    run(146, 35);
+    expect(ticker.maxFPS).toBe(30);
+    run(100, 52);
+    expect(ticker.maxFPS).toBe(20);
+    expect(w.__flcScenePerformance.stats().fps).toBeCloseTo(19.2, 0);
+    smooth(10500);
+    expect(ticker.maxFPS).toBe(30);
+    smooth(10500);
+    expect(ticker.maxFPS).toBe(45);
+    smooth(10500);
+    expect(ticker.maxFPS).toBe(60);
+  });
+  it('counts actual PIXI ticks, respects display and user limits, and relinquishes control on external changes', () => {
+    const { tick, ticker, window: w, mode } = scene();
+    ticker.lastTime = 0;
+    ticker.FPS = 120;
+    const at30 = () => {
+      // Two seconds to warm up, then four complete two-second samples.
+      for (let i = 0; i < 1320; i++) {
+        if (i % 4 === 0) ticker.lastTime += 1000 / 30;
+        tick(1000 / 120);
+      }
+    };
+    ticker.maxFPS = 30;
+    at30();
+    expect(ticker.maxFPS).toBe(30);
+    expect(w.__flcScenePerformance.stats().fps).toBeCloseTo(30, 0);
+    ticker.maxFPS = 0;
+    mode('auto', true, 30);
+    at30();
+    expect(ticker.maxFPS).toBe(0);
+    mode('auto', true, 120);
+    at30();
+    expect(ticker.maxFPS).toBe(30);
+    ticker.maxFPS = 24;
+    at30();
+    mode('off');
+    expect(ticker.maxFPS).toBe(24);
+  });
+  it('does not treat intentional pauses or an idle renderer as resource pressure', () => {
+    const { ticker, tick } = scene();
+    ticker.lastTime = 8;
+    ticker.started = false;
+    for (let i = 0; i < 220; i++) tick(50);
+    expect(ticker.maxFPS).toBe(60);
+    ticker.started = true;
+    for (let i = 0; i < 220; i++) tick(50);
+    expect(ticker.maxFPS).toBe(60);
+  });
   it('only redirects supported whole video frames on a hardware PIXI 8 WebGL renderer', () => {
     const { window: w, tick, mode } = scene();
     const renderer = w.canvas.app.renderer;

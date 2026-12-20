@@ -1388,6 +1388,8 @@ const TELEMETRY_SCRIPT = `(function () {
     var heap = null;
     var payload = null;
     var scene = null;
+    var pacing = null;
+    try { pacing = window.__flcScenePerformance && window.__flcScenePerformance.stats(); } catch (e) {}
     try {
       heap = readHeap();
       payload = {
@@ -1395,7 +1397,9 @@ const TELEMETRY_SCRIPT = `(function () {
         at: nowMs(),
         heapUsedBytes: heap.used,
         heapLimitBytes: heap.limit,
-        fps: readFps(),
+        fps: pacing && typeof pacing.fps === 'number' ? pacing.fps : readFps(),
+        sceneCap: pacing ? pacing.ceiling : null,
+        videoCap: pacing ? pacing.videoFps : null,
         longTasks: longTasksPayload(),
         connected: readConnected(),
         lastPacketAgeMs: lastPacketAt > 0 ? (nowMs() - lastPacketAt) : null,

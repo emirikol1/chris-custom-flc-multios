@@ -144,6 +144,8 @@ describe('empty snapshot', () => {
         scene: { tokens: null, tiles: null, lights: null, walls: null },
         performanceMode: null,
         fps: null,
+        sceneCap: null,
+        videoCap: null,
         frameStall: null,
       },
       sync: {
@@ -620,6 +622,8 @@ describe('world, sample, and main-side signals', () => {
       heapUsedBytes: 111,
       heapLimitBytes: 222,
       fps: 59.5,
+      sceneCap: 30,
+      videoCap: 'SECRET',
       longTasks: { count: 2, worstMs: 80 },
       connected: true,
       lastPacketAgeMs: 15,
@@ -654,6 +658,8 @@ describe('world, sample, and main-side signals', () => {
     expect(snap.world.documents.actors).toBe(4);
     expect(snap.world.documents.items).toBe(9);
     expect(snap.world.fps).toBe(59.5);
+    expect(snap.world.sceneCap).toBe(30);
+    expect(snap.world.videoCap).toBeNull();
     expect(snap.world.performanceMode).toBe(2);
     expect(snap.world.scene).toEqual({ tokens: 8, tiles: 1, lights: 2, walls: 11 });
     expect(snap.resources.rendererHeapUsedBytes).toBe(111);

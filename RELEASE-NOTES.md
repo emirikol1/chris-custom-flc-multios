@@ -5,7 +5,7 @@ Chris's Custom FLC MultiOS — Foundry VTT join client for Windows, macOS, and L
 ## What's new in 0.7.11
 
 - Prefer a high-performance GPU when available. Use Chromium's optimized full-frame WebGL upload path for compatible PIXI 8 videos. PIXI 7 already uses this path.
-- Add **View → Scene performance** for busy scenes. Automatic and Reduced load can reuse video textures between frames while the video continues playing. Foundry defaults restores the original behavior for this window.
+- Add **View → Scene performance** for busy scenes. Automatic gradually reduces rendering and video texture updates under sustained load and restores them as performance improves. Reduced load keeps a 30 FPS ceiling. Choose Foundry defaults to compare. Playback speed and game settings stay unchanged.
 - Show the last visible render pause in World Statistics and record it in the local problem log, even when the statistics window is closed.
 - Preserve one-time Foundry listener options and stop collecting registration stacks after startup.
 

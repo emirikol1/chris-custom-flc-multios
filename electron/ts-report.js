@@ -49,7 +49,7 @@ const REPORT_FIELDS = {
   module: ['id', 'version'],
   documents: DOCUMENTS,
   scene: SCENE,
-  world: ['documents', 'documentBytes', 'scene', 'performanceMode', 'fps', 'frameStall', 'hookTime'],
+  world: ['documents', 'documentBytes', 'scene', 'performanceMode', 'fps', 'sceneCap', 'videoCap', 'frameStall', 'hookTime'],
   frameStall: FRAME_STALL,
   phases: PHASES,
   durations: DURATIONS,
@@ -493,6 +493,8 @@ function assemble(input) {
       scene: copyNumbers(world.scene, SCENE),
       performanceMode: copyNum(world.performanceMode) ?? copyToken(world.performanceMode),
       fps: copyNum(world.fps),
+      sceneCap: copyNum(world.sceneCap),
+      videoCap: copyNum(world.videoCap),
       frameStall: frameStall.gapMs > 0 ? frameStall : null,
       hookTime: copyHookTime(world.hookTime),
     },
@@ -764,6 +766,8 @@ function render(report) {
   lines.push(`Documents ${formatDocuments(report.world.documents, report.world.documentBytes)}`);
   lines.push(`Scene ${formatCounts(report.world.scene)}`);
   lines.push(`Performance ${showScalar(report.world.performanceMode)} | fps ${showNum(report.world.fps)}`);
+  if (report.world.sceneCap) lines.push(`FLC scene cap ${showNum(report.world.sceneCap)} FPS`);
+  if (report.world.videoCap) lines.push(`FLC video texture cap ${showNum(report.world.videoCap)} FPS`);
   const stall = report.world.frameStall;
   if (stall) {
     const when = stall.at == null ? null : generatedIso(stall.at);

@@ -248,6 +248,8 @@ function emptyWorld() {
     scene: emptyScene(),
     performanceMode: null,
     fps: null,
+    sceneCap: null,
+    videoCap: null,
     frameStall: null,
     hookTime: null,
   };
@@ -793,6 +795,8 @@ function createCollector(opts) {
     if (heapLimit != null) resources.rendererHeapLimitBytes = heapLimit;
     const fps = finiteNumber(payload.fps);
     if (fps != null) world.fps = fps;
+    world.sceneCap = [20, 30, 45].includes(payload.sceneCap) ? payload.sceneCap : null;
+    world.videoCap = [8, 12, 18].includes(payload.videoCap) ? payload.videoCap : null;
     applyLongTasks(payload.longTasks);
     applyPageErrors(payload.pageErrors);
     applyScene(payload.scene);
@@ -993,6 +997,8 @@ function createCollector(opts) {
         scene: Object.assign({}, world.scene),
         performanceMode: world.performanceMode,
         fps: world.fps,
+        sceneCap: world.sceneCap,
+        videoCap: world.videoCap,
         frameStall: world.frameStall ? { ...world.frameStall } : null,
         hookTime: world.hookTime ? {
           totalMs: world.hookTime.totalMs,

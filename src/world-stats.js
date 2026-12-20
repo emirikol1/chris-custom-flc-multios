@@ -523,7 +523,10 @@
     else if (systemId === "—") setText("world-system", systemVersion);
     else setText("world-system", `${systemId} ${systemVersion}`);
     setText("world-perf", fmtScalar(data.performanceMode));
-    setText("world-fps", fmtFps(data.fps));
+    const fps = [fmtFps(data.fps)];
+    if (data.sceneCap > 0) fps.push(`FLC cap ${fmtFps(data.sceneCap)}`);
+    if (data.videoCap > 0) fps.push(`video textures ${fmtFps(data.videoCap)} FPS`);
+    setText("world-fps", fps.join(" · "));
     renderFrameStall(data.frameStall);
     renderModules(world && typeof world === "object" ? world : null);
     const counts = data.documents && typeof data.documents === "object" ? data.documents : {};

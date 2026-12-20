@@ -2,15 +2,19 @@
 
 // Serialized into the game page. This has no Node access and never needs
 // effect names, URLs, pixels, or any changes to the world's settings.
-function installScenePerformance(w, initialMode, hardware) {
+function installScenePerformance(w, initialMode, hardware, displayHz, hidden) {
   if (w.__flcScenePerformance) {
-    w.__flcScenePerformance.setMode(initialMode, hardware);
+    w.__flcScenePerformance.setMode(initialMode, hardware, displayHz, hidden);
     return;
   }
   let mode = initialMode;
   let scene, ticker, previous, warmUntil, slowSince, slowCount;
-  let until = 0, lastReport = -Infinity, nextScan = 0;
-  let limiting = false, originalFps = null;
+  let lastReport = -Infinity, nextScan = 0;
+  const limits = [0, 45, 30, 20];
+  const updates = [0, 18, 12, 8];
+  let level = 0, originalFps = null, appliedFps = null, userOverride = false;
+  let sampleStart, lastTick, frames, fps, slowWindows, stableWindows;
+  let lastRecovery = -Infinity, recoveryWindows = 5;
   const videos = new Map();
   let renderer, undoUpload;
 
@@ -83,14 +87,15 @@ function installScenePerformance(w, initialMode, hardware) {
       if (videos.get(resource) === entry && !resource.destroyed) resource.update();
     };
     const entry = { video, refresh, handle: 0 };
-    let last = -Infinity;
+    let due = -Infinity;
     function frame(time) {
       if (videos.get(resource) !== entry) return;
       try {
         if (resource.destroyed || resource.autoUpdate || resource.updateFPS !== 0) return release(resource);
-        if (time - last >= 1000 / 12 - 0.5) {
+        if (time >= due - 0.5) {
           refresh();
-          last = time;
+          const period = 1000 / updates[level];
+          due = due > time - period ? due + period : time + period;
         }
         entry.handle = video.requestVideoFrameCallback(frame);
       } catch { release(resource); }
@@ -135,59 +140,141 @@ function installScenePerformance(w, initialMode, hardware) {
     for (const resource of videos.keys()) if (!seen.has(resource)) release(resource);
   }
 
-  function restore() {
-    for (const resource of videos.keys()) release(resource);
-    try {
-      if (originalFps != null && ticker && !ticker.destroyed && ticker.maxFPS === 30) ticker.maxFPS = originalFps;
-    } catch {}
-    originalFps = null;
-    limiting = false;
+  // Remember only limits this controller owns. A user or module changing
+  // the ticker mid-episode takes priority, even on the way back up.
+  function changeLevel(next) {
+    if (level === next) return;
+    level = next;
     nextScan = 0;
-  }
-  function reduce() {
-    limiting = true;
-    // Avoid the global timers used by other applications and by input.
-    if (!ticker || ticker === w.PIXI?.Ticker?.shared || ticker === w.PIXI?.Ticker?.system) return;
-    const fps = ticker.maxFPS;
-    if (Number.isFinite(fps) && (fps === 0 || fps > 30) && ticker.minFPS <= 30) {
-      ticker.maxFPS = 30;
-      originalFps = fps;
+    if (!level) {
+      for (const resource of videos.keys()) release(resource);
+    }
+    try {
+      if (appliedFps != null && ticker?.maxFPS !== appliedFps) userOverride = true;
+      if (userOverride || !ticker || ticker.destroyed ||
+          ticker === w.PIXI?.Ticker?.shared || ticker === w.PIXI?.Ticker?.system) return;
+      const original = originalFps ?? ticker.maxFPS;
+      if (!Number.isFinite(original) || original < 0) return;
+      // PIXI clamps maxFPS to minFPS. Keep the closest usable step if a
+      // further reduction would conflict with the game's minimum.
+      let step = level;
+      while (step && !(ticker.minFPS <= limits[step])) step--;
+      const cap = limits[step];
+      const target = cap && (!original || cap < original) ? cap : original;
+      if (ticker.maxFPS !== target) {
+        originalFps = original;
+        ticker.maxFPS = target;
+        appliedFps = ticker.maxFPS;
+      }
+    } catch {
+      // Custom and retired tickers may be read-only.
+    } finally {
+      if (!level) {
+        appliedFps = originalFps = null;
+        userOverride = false;
+      }
     }
   }
+
+  function startWindow(now) {
+    sampleStart = now;
+    lastTick = ticker?.lastTime;
+    frames = 0;
+  }
+
+  // PIXI.FPS includes attempts that maxFPS skips. Count dispatched ticks
+  // instead. This reflects contention from other programs as well as the game
+  // without adding GPU readbacks, process polling or another frame loop.
+  function measure(now, stalled) {
+    const stamp = ticker?.lastTime;
+    const stopped = ticker?.started === false || ticker?.destroyed;
+    if (stopped || stalled || now < warmUntil || (Number.isFinite(stamp) && stamp < lastTick)) {
+      startWindow(now);
+      slowWindows = stableWindows = 0;
+      fps = null;
+      if (stalled && !stopped && mode === 'auto') changeLevel(Math.max(level, 2));
+      return;
+    }
+    if (!Number.isFinite(stamp) || stamp !== lastTick) frames++;
+    lastTick = stamp;
+    const elapsed = now - sampleStart;
+    if (elapsed < 2000) return;
+    fps = frames ? Math.round(frames * 10000 / elapsed) / 10 : null;
+    startWindow(now);
+    if (mode !== 'auto' || fps == null) {
+      slowWindows = stableWindows = 0;
+      return;
+    }
+    const target = Math.min(60, displayHz, ticker?.maxFPS || 60);
+    slowWindows = fps < target * 0.82 ? slowWindows + 1 : 0;
+    stableWindows = fps >= target * 0.92 ? stableWindows + 1 : 0;
+    if (slowWindows >= 2 && level < 3) {
+      // A failed upward probe means the machine is still busy. Back off
+      // instead of bouncing repeatedly between two frame rates.
+      recoveryWindows = now - lastRecovery < 7000 ? Math.min(20, recoveryWindows * 2) : 5;
+      let next = level + 1;
+      while (next < 3 && limits[next] >= target) next++;
+      changeLevel(next);
+      slowWindows = 0;
+    } else if (stableWindows >= recoveryWindows && level > 0) {
+      lastRecovery = now;
+      changeLevel(level - 1);
+      stableWindows = 0;
+    }
+  }
+
   function reset() {
-    until = 0;
+    lastRecovery = -Infinity;
+    recoveryWindows = 5;
+    fps = null;
     previous = null;
     slowCount = 0;
     blocked = 0;
-    restore();
+    changeLevel(0);
     useWholeVideoFrames(null);
+    ticker = scene = null;
   }
   function update(now) {
     const canvas = w.canvas;
-    if (w.document.hidden || !w.game?.ready || !canvas?.ready || !canvas.app) {
+    if (!w.game?.ready || !canvas?.ready || !canvas.app) {
       if (previous != null) reset();
       return;
     }
+    const background = hidden || w.document.hidden;
     if (previous == null || canvas.scene !== scene || canvas.app.ticker !== ticker || now - previous > 30000) {
       reset();
       ticker = canvas.app.ticker;
       scene = canvas.scene;
       previous = now;
       warmUntil = now + 2000;
+      if (background && mode !== 'off') changeLevel(3);
+      else if (mode === 'reduced') changeLevel(2);
     }
     if (canvas.app.renderer !== renderer) {
       try { useWholeVideoFrames(canvas.app.renderer); } catch {}
+    }
+    if (background) {
+      previous = now;
+      if (level && now >= nextScan) {
+        nextScan = now + 5000;
+        scan(canvas, null);
+      }
+      return;
     }
     const start = previous;
     const gap = now - start;
     const ready = start >= warmUntil;
     const stall = ready && gap >= 500;
+    let pressure = stall;
     if (ready && gap >= 100) {
       if (!slowCount || now - slowSince > 2000) {
         slowSince = now;
         slowCount = 0;
       }
-      if (stall || ++slowCount >= 4) until = now + 20000;
+      if (++slowCount >= 4) {
+        pressure = true;
+        slowCount = 0;
+      }
     }
     const report = stall && now - lastReport >= 15000;
     if (report && observer) observe(observer.takeRecords());
@@ -195,9 +282,8 @@ function installScenePerformance(w, initialMode, hardware) {
     previous = now;
     blocked = 0;
 
-    const active = mode === 'reduced' || (mode === 'auto' && now < until);
-    if (active && !limiting) reduce();
-    if (!active && limiting) restore();
+    measure(now, pressure);
+    const active = level > 0;
     if (!report && (!active || now < nextScan)) return;
     let effects = null;
     try {
@@ -222,11 +308,15 @@ function installScenePerformance(w, initialMode, hardware) {
     w.requestAnimationFrame(tick);
   }
   w.__flcScenePerformance = {
-    setMode(next, hasHardware) {
+    stats: () => ({ fps, ceiling: appliedFps != null && appliedFps === ticker?.maxFPS ? appliedFps : 0,
+      videoFps: videos.size ? updates[level] : 0 }),
+    setMode(next, hasHardware, hz, minimized) {
+      reset();
       mode = next;
       hardware = hasHardware;
-      useWholeVideoFrames(null);
-      if (mode === 'off') { until = 0; restore(); }
+      displayHz = hz;
+      hidden = minimized;
+      if (hidden) update(w.performance.now());
     },
   };
   w.document.addEventListener('visibilitychange', reset);
@@ -234,9 +324,11 @@ function installScenePerformance(w, initialMode, hardware) {
   w.requestAnimationFrame(tick);
 }
 
-function buildScenePerformanceScript(mode, hardware = false) {
+function buildScenePerformanceScript(mode, hardware = false, refreshRate = 60, hidden = false) {
   const safeMode = mode === 'off' || mode === 'reduced' ? mode : 'auto';
-  return '(' + installScenePerformance.toString() + ')(window, ' + JSON.stringify(safeMode) + ', ' + (hardware === true) + ')';
+  const hz = Number.isFinite(refreshRate) && refreshRate > 0 ? refreshRate : 60;
+  const args = JSON.stringify([safeMode, hardware === true, hz, hidden === true]);
+  return '(' + installScenePerformance.toString() + ')(window, ...' + args + ')';
 }
 
 module.exports = { buildScenePerformanceScript };

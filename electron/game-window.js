@@ -111,6 +111,7 @@ const autologinPausedByWebContents = new WeakMap();
 const centerPromptsByWin = new WeakMap();
 const scenePerformanceByWin = new WeakMap();
 const hardwareWebglByWin = new WeakMap();
+const refreshByWin = new WeakMap();
 /** @type {WeakMap<import('electron').BrowserWindow, boolean>} */
 const promptHighlightByWin = new WeakMap();
 /** @type {WeakMap<import('electron').BrowserWindow, string>} */
@@ -491,9 +492,17 @@ async function armLogoutIntent(win) {
 /**
  * @param {import('electron').BrowserWindow} win
  */
+function windowRefreshRate(win) {
+  try { return screen.getDisplayMatching(win.getBounds()).displayFrequency || 60; }
+  catch { return 60; }
+}
+
 function applyScenePerformance(win) {
   if (win.isDestroyed() || !isGamePageUrl(win.webContents.getURL())) return;
-  const script = buildScenePerformanceScript(scenePerformanceByWin.get(win), hardwareWebglByWin.get(win));
+  const hz = windowRefreshRate(win);
+  refreshByWin.set(win, hz);
+  const script = buildScenePerformanceScript(scenePerformanceByWin.get(win), hardwareWebglByWin.get(win),
+    hz, win.isMinimized() || !win.isVisible());
   win.webContents.executeJavaScript(script).catch(() => {
     if (!win.isDestroyed()) logWarn('[game-window] scene performance controls unavailable');
   });
@@ -2693,6 +2702,27 @@ function openGameWindow(payload, gpuPrefsPath) {
   });
 
   const prefsAtOpen = readGpuPrefs(gpuPrefsPath);
+
+  // Electron keeps game timers running in the background. Don't count a
+  // minimized window or a switch to a lower-refresh display as GPU pressure.
+  let moved = null;
+  const updateDisplay = () => {
+    clearTimeout(moved);
+    moved = setTimeout(() => {
+      if (!win.isDestroyed() && refreshByWin.has(win) && refreshByWin.get(win) !== windowRefreshRate(win)) {
+        applyScenePerformance(win);
+      }
+    }, 250);
+  };
+  win.on('move', updateDisplay);
+  screen.on('display-metrics-changed', updateDisplay);
+  win.once('closed', () => {
+    clearTimeout(moved);
+    screen.removeListener('display-metrics-changed', updateDisplay);
+  });
+  for (const event of ['minimize', 'restore', 'hide', 'show']) {
+    win.on(event, () => { if (refreshByWin.has(win)) applyScenePerformance(win); });
+  }
 
   win.webContents.on('did-finish-load', async () => {
     const loadSeq = ctx.loadSeq;

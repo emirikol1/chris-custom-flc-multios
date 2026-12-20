@@ -57,9 +57,13 @@ When the app is open, **[add your game](#first-run)**.
 
 With hardware WebGL, FLC requests whole-frame video uploads on compatible PIXI 8 renderers. PIXI 7 already does this for native video textures. This works across modules that use the renderer's standard video uploader. Chromium still selects a decoder per video. Some formats, including transparent WebM, can require CPU decoding even when the GPU draws the scene.
 
-Choose **View → Scene performance** in a game window. **Automatic** reduces load temporarily after stalls. **Reduced load** keeps a ceiling of 30 FPS on the game's own ticker. **Foundry defaults** removes FLC's video and frame rate adjustments immediately. The selection lasts for this window. FLC respects lower limits, leaves shared timers alone and never writes Foundry settings.
+Choose **View → Scene performance** in a game window. The selection lasts for this window. FLC respects lower limits and PIXI's minimum frame rate, leaves shared timers alone and never writes Foundry settings.
 
-Under load, large muted loops can refresh their textures up to 12 times per second. Video playback time, audio, fog, walls and vision rules stay under the game's control. FLC leaves camera streams, small effects, custom update schedules and unrelated textures alone.
+- **Automatic** starts at the game's normal rate. It counts actual PIXI updates in two-second windows against the display refresh rate and the game's limit, targeting at most 60 FPS for this comparison. Sustained slowdowns step the ceiling down through 45, 30 and 20 FPS. A severe pause or a burst of hitches can go directly to 30. After at least ten steady seconds it tries one step up. If the slowdown returns, it waits longer before retrying.
+- **Reduced load** keeps a ceiling of 30 FPS while visible. Both modes use up to 20 FPS while minimized.
+- **Foundry defaults** removes FLC's video and frame rate adjustments immediately for comparison.
+
+At each step, large muted loops can refresh their textures up to 18, 12 or 8 times per second respectively. Video playback time, audio, fog, walls and vision rules stay under the game's control. FLC leaves camera streams, small effects and custom update schedules out of this limit. The FPS line in World Statistics shows active limits.
 
 To investigate pauses of half a second or more, open **View → Diagnostics → World Statistics** or **Open problem log**. The latest pause includes its duration, estimated overlap with long JavaScript tasks when available, visible Sequencer effect count when available, number of limited videos and current FPS ceiling. No effect names or media addresses are collected by this check.
 
