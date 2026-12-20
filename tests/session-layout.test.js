@@ -227,6 +227,46 @@ describe('page scripts', () => {
   });
 });
 
+describe('CSS-positioned HUDs', () => {
+  function page() {
+    const actions = [];
+    class VisualActiveEffects {
+      rendered = true;
+      element = { isConnected: true };
+      options = { window: { frame: false, positioned: false } };
+      render() { actions.push('render'); }
+      setPosition() { actions.push('move'); }
+      close() { actions.push('close HUD'); }
+    }
+    class ActiveEffectConfig {
+      rendered = true;
+      close() { actions.push('close editor'); }
+    }
+    const effects = new VisualActiveEffects();
+    const ui = { effects, windows: { effects, editor: new ActiveEffectConfig() } };
+    const game = { ready: true };
+    const win = { game, ui, PopoutModule: { singleton: { poppedOut: new Map([[1, { app: effects }]]) } } };
+    const run = src => new Function('window', 'ui', 'game', 'return ' + src)(win, ui, game);
+    return { run, actions };
+  }
+
+  it('only saves and closes the floating editor, even with multiple HUD registrations', async () => {
+    const { run, actions } = page();
+    expect(run(SNAPSHOT_LAYOUT_SCRIPT).map(entry => entry.cls)).toEqual(['ActiveEffectConfig']);
+    expect(await run(buildCloseUnlistedScript([]))).toBe(1);
+    expect(actions).toEqual(['close editor']);
+  });
+
+  it('ignores a stale HUD layout before rendering or setting its bounds', async () => {
+    const { run, actions } = page();
+    const result = await run(buildRestoreScript({
+      kind: 'app', cls: 'VisualActiveEffects', mode: 'window', pos: { left: 502, width: 880 },
+    }));
+    expect(actions).toEqual([]);
+    expect(shouldForgetOnFailure(result.reason)).toBe(true);
+  });
+});
+
 describe('shouldForgetOnFailure', () => {
   it('forgets missing objects, retries transient problems', () => {
     expect(shouldForgetOnFailure('not_found')).toBe(true);

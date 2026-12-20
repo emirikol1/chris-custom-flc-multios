@@ -1,0 +1,21 @@
+/* Visual Active Effects (Foundry 13/14) is a CSS-positioned HUD. Keep the
+   module's offsets and reverse column wrapping even if window styles leak in.
+   Its sidebar gutter is 16px plus 300px when expanded, scaled with the UI. */
+#interface > #visual-active-effects.visual-active-effects.panel {
+  --flc-sidebar-gutter: 16px;
+  position: absolute !important;
+  top: var(--visual-active-effects-top-offset, 16px) !important;
+  right: calc(var(--visual-active-effects-right-offset, 50px) + var(--flc-sidebar-gutter) * var(--ui-scale, 1)) !important;
+  bottom: auto !important;
+  left: auto !important;
+  margin: 0 !important;
+  transform: none !important;
+  translate: none !important;
+  width: auto !important;
+  min-width: 0 !important;
+  height: auto !important;
+}
+
+#interface:has(#sidebar-content.expanded) > #visual-active-effects.visual-active-effects.panel {
+  --flc-sidebar-gutter: 316px;
+}

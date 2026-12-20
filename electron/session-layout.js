@@ -274,9 +274,17 @@ function sameLayout(a, b) {
   return JSON.stringify(wa) === JSON.stringify(wb);
 }
 
+// A module may also register its HUD in ui.windows or PopOut!. Respect the
+// same flags there as in the V2 registry. Legacy windows have no such flags.
+const WINDOW_FN = `function isLayoutWindow(app) {
+    var opts = app && app.options && app.options.window;
+    return !!app && (!opts || (opts.frame !== false && opts.positioned !== false));
+  }`;
+
 /** Shared page-side helper: describe a Foundry Application. */
-const DESCRIBE_FN = `function describeApp(app) {
-    if (!app) return null;
+const DESCRIBE_FN = `${WINDOW_FN}
+  function describeApp(app) {
+    if (!isLayoutWindow(app)) return null;
     var cls = app.constructor && app.constructor.name ? String(app.constructor.name) : '';
     if (typeof app.tabName === 'string' && app.tabName) return { kind: 'sidebar', tab: app.tabName };
     var doc = app.document || (app.object && app.object.documentName ? app.object : null);
@@ -303,7 +311,8 @@ const POPOUT_MODULE_FN = `function getPopoutModule() {
   }`;
 
 /** Shared page-side helper: find a Foundry Application from a descriptor (async). */
-const RESOLVE_FN = `async function resolveApp(desc) {
+const RESOLVE_FN = `${WINDOW_FN}
+  async function resolveApp(desc) {
     if (desc.kind === 'document') {
       var doc = await fromUuid(desc.uuid);
       if (!doc) return { reason: 'not_found' };
@@ -325,7 +334,7 @@ const RESOLVE_FN = `async function resolveApp(desc) {
       var uiObj = window.ui || {};
       for (var k in uiObj) {
         var cand = uiObj[k];
-        if (cand && cand.constructor && cand.constructor.name === desc.cls) return { app: cand };
+        if (cand && cand.constructor && cand.constructor.name === desc.cls && isLayoutWindow(cand)) return { app: cand };
       }
       return { reason: 'not_found' };
     }
@@ -380,7 +389,7 @@ const SNAPSHOT_LAYOUT_SCRIPT = `(function () {
       for (var s = it.next(); !s.done; s = it.next()) {
         var app = s.value;
         var wo = app && app.options && app.options.window;
-        if (!wo || wo.frame === false || wo.positioned === false) continue;
+        if (!wo) continue;
         push(app);
       }
     }
@@ -584,7 +593,7 @@ function buildCloseUnlistedScript(keep) {
       for (var s = it.next(); !s.done; s = it.next()) {
         var app = s.value;
         var wo = app && app.options && app.options.window;
-        if (!wo || wo.frame === false || wo.positioned === false) continue;
+        if (!wo) continue;
         list.push(app);
       }
     }

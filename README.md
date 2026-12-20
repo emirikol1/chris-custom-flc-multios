@@ -182,6 +182,8 @@ Run tests:
 npm test
 ```
 
+Run `npm run test:effects` on a desktop or `xvfb-run -a npm run test:effects` on headless Linux to check the effects panel in Electron. This test uses a local page and needs no game connection.
+
 Build installers locally:
 
 ```bash

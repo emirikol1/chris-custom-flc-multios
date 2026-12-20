@@ -1,6 +1,11 @@
-# v0.7.0
+# v0.7.1
 
 Chris's Custom FLC MultiOS — Foundry VTT join client for Windows, macOS, and Linux.
+
+## What's new in 0.7.1
+
+- Keep Visual Active Effects icons beside the sidebar when window positioning styles stretch them across the map. The panel follows the module's offsets, icon size and UI scale.
+- Leave CSS-positioned panels out of prompt centering and saved window layouts. Preserve positioning options supplied by Foundry and its modules.
 
 ## What's new in 0.7.0
 

@@ -199,6 +199,9 @@ function centerPromptsEnabled(stored) {
  */
 function isShortLivedPrompt(app) {
   if (!app || typeof app !== 'object') return false;
+  var options = app.options;
+  // A CSS-positioned HUD owns its placement, even if a module marks it modal.
+  if (options && options.window && options.window.positioned === false) return false;
   var doc = app.document;
   if (doc && typeof doc.uuid === 'string' && doc.uuid) return false;
   if (typeof app.tabName === 'string' && app.tabName) return false;
@@ -206,7 +209,6 @@ function isShortLivedPrompt(app) {
   if (app.constructor && typeof app.constructor.name === 'string') cls = app.constructor.name;
   if (cls === 'Dialog' || cls === 'DialogV2') return true;
   if (cls.length > 6 && cls.slice(-6) === 'Dialog') return true;
-  var options = app.options;
   if (!options || typeof options !== 'object') return false;
   if (options.modal === true) return true;
   return !!(options.window && options.window.modal === true);
@@ -435,9 +437,11 @@ function flcWrap(proto) {
         );
         next.left = c.left;
         next.top = c.top;
-        return origPos.call(this, next);
+        var args = Array.prototype.slice.call(arguments);
+        args[0] = next;
+        return origPos.apply(this, args);
       }
-      return origPos.call(this, position);
+      return origPos.apply(this, arguments);
     };
     wrappedPos.__flcCenterWrapped = true;
     proto.setPosition = wrappedPos;

@@ -18,6 +18,7 @@ const { buildLoadingVideoScript, pickLoadingClip } = require('./loading-video-sc
 const { attachMediaProtocol, MEDIA_URLS } = require('./media-protocol');
 const { expectedTotals, computeFills, monotonic, GAUGES, gaugeBinding } = require('./join-gauges');
 const { getLogsDir, getDataDir } = require('./paths');
+const { applyEffectsPanelStyles } = require('./effects-panel');
 const { note: noteSessionCause } = require('./session-guard');
 const { writeCrash, readCrashReportText } = require('./crash-report');
 const { buildTroubleshootingReport } = require('./ts-report');
@@ -2711,6 +2712,9 @@ function openGameWindow(payload, gpuPrefsPath) {
     restoreSessionLayout(win, ctx).catch(() => {});
   });
   win.webContents.on('dom-ready', () => {
+    if (isGamePageUrl(win.webContents.getURL())) {
+      applyEffectsPanelStyles(win.webContents).catch(() => {});
+    }
     armLogoutIntent(win).catch(() => {});
     slowCache.onDomReady(win);
     win.webContents.executeJavaScript(buildTelemetryScript()).then(() => {

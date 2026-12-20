@@ -152,6 +152,22 @@ describe('injected center-prompts body', () => {
     expect(sheet.calls[0]).toMatchObject({ left: 4, top: 5 });
   });
 
+  it('leaves CSS-positioned panels alone and forwards all positioning arguments', () => {
+    const proto = makeProto();
+    proto.setPosition = (...args) => args;
+    run(makeWindow(proto), true);
+    const panel = makeApp(proto, 'EffectsPanel', {
+      options: { modal: true, window: { positioned: false, frame: false } },
+    });
+    const position = { left: 1430, top: 16 };
+    const options = { animate: false };
+    expect(panel.setPosition(position, options)).toEqual([position, options]);
+    expect(panel.setPosition()).toEqual([]);
+    expect(panel._disable_popout_module).toBeUndefined();
+    const dialog = makeApp(proto, 'Dialog');
+    expect(dialog.setPosition(position, options)).toEqual([{ left: 300, top: 300 }, options]);
+  });
+
   it('lets a drag stick, ignores header buttons, and recenters the next open', () => {
     const proto = makeProto();
     const win = makeWindow(proto);
